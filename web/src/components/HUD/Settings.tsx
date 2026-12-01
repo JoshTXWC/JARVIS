@@ -5,11 +5,7 @@ import { useStore } from "../../lib/store";
 import { apiFetch } from "../../lib/session";
 import { startWakeListening, stopWakeListening } from "../../lib/wakeMic";
 import { resetAllLayouts } from "./Floating";
-import {
-  requestDesktopOverlay,
-  sendDesktopControlAction,
-  setDesktopInjectArmed,
-} from "../../lib/hands/desktopBridge";
+import DesktopControlSettings from "./DesktopControlSettings";
 
 export default function Settings() {
   const health = useStore((s) => s.health);
@@ -26,14 +22,6 @@ export default function Settings() {
   const prevSessionAvailable = useStore((s) => s.prevSessionAvailable);
   const restoreLastSession = useStore((s) => s.restoreLastSession);
 
-  const gestureEnabled = useStore((s) => s.gestureEnabled);
-  const setGestureEnabled = useStore((s) => s.setGestureEnabled);
-  const desktopEnabled = useStore((s) => s.desktopControlEnabled);
-  const setDesktopEnabled = useStore((s) => s.setDesktopControlEnabled);
-  const mode = useStore((s) => s.desktopControlMode);
-  const setMode = useStore((s) => s.setDesktopControlMode);
-  const setOverlay = useStore((s) => s.setDesktopOverlayEnabled);
-  const setPaused = useStore((s) => s.setDesktopPaused);
   const voicePreset: "off" | "speak" | "wake" | "full" =
     !voiceEnabled && !(wakeEnabled && micEnabled)
       ? "off"
@@ -42,13 +30,6 @@ export default function Settings() {
         : wakeEnabled && micEnabled
           ? "wake"
           : "speak";
-
-  const handsPreset: "off" | "hud" | "precision" =
-    !gestureEnabled && !desktopEnabled
-      ? "off"
-      : mode === "precision" && desktopEnabled
-        ? "precision"
-        : "hud";
 
   const setVoicePreset = async (preset: "off" | "speak" | "wake" | "full") => {
     if (preset === "off") {
@@ -68,31 +49,6 @@ export default function Settings() {
     }
     setVoiceEnabled(true);
     await startWakeListening();
-  };
-
-  const setHandsPreset = async (preset: "off" | "hud" | "precision") => {
-    if (preset === "off") {
-      setGestureEnabled(false);
-      setDesktopEnabled(false);
-      setOverlay(false);
-      setPaused(true);
-      setDesktopInjectArmed(false);
-      void sendDesktopControlAction("pause", { paused: true });
-      return;
-    }
-    setGestureEnabled(true);
-    setDesktopEnabled(true);
-    setPaused(false);
-    setMode(preset === "precision" ? "precision" : "hud");
-    if (preset === "precision") {
-      setOverlay(true);
-      setDesktopInjectArmed(true);
-      void requestDesktopOverlay(true);
-    } else {
-      setOverlay(false);
-      setDesktopInjectArmed(false);
-    }
-    void sendDesktopControlAction("mode", { mode: preset === "precision" ? "precision" : "hud" });
   };
 
   const cleanSlate = async () => {
@@ -128,14 +84,8 @@ export default function Settings() {
         </div>
       </Section>
 
-      <Section title="Hands">
-        <div className="grid grid-cols-3 gap-2">
-          <Preset active={handsPreset === "off"} onClick={() => void setHandsPreset("off")}>Off</Preset>
-          <Preset active={handsPreset === "hud"} onClick={() => void setHandsPreset("hud")}>HUD</Preset>
-          <Preset active={handsPreset === "precision"} onClick={() => void setHandsPreset("precision")}>
-            Precision
-          </Preset>
-        </div>
+      <Section title="BareHands">
+        <DesktopControlSettings />
       </Section>
 
       <Section title="System">

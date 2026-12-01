@@ -1,3 +1,4 @@
+import { setBarehandsMode, setBarehandsPaused } from "./lib/hands/desktopBridge";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import BootSequence from "./components/Boot/BootSequence";
 import CommandBar from "./components/Chat/CommandBar";
@@ -52,28 +53,16 @@ export default function App() {
   }, [setOrb]);
 
   useEffect(() => {
-    const cycleMode = () => {
+    const onOverlayAction = (payload: unknown) => {
+      const { action } = (payload ?? {}) as { action?: string };
       const st = useStore.getState();
-      const next = st.desktopControlMode === "hud" ? "precision" : "hud";
-      st.setDesktopControlMode(next);
-      wsClient.send({ type: "desktop_control", action: "mode", mode: next });
-      window.jarvis?.send?.("jarvis:desktop-overlay-meta", { mode: next });
-    };
-    const onOverlayAction = (payload: any) => {
-      const action = payload?.action;
-      const st = useStore.getState();
-      if (action === "toggle-pause") {
-        const paused = typeof payload?.paused === "boolean" ? payload.paused : !st.desktopPaused;
-        st.setDesktopPaused(paused);
-        wsClient.send({ type: "desktop_control", action: "pause", paused });
-      } else if (action === "cycle-mode") {
-        cycleMode();
+      if (action === "toggle-pause") setBarehandsPaused(!st.desktopPaused);
+      else if (action === "toggle-desktop") {
+        setBarehandsMode(st.desktopControlEnabled && st.gestureEnabled ? "off" : "desktop");
       }
     };
     const onEmergency = () => {
-      useStore.getState().setDesktopPaused(true);
-      wsClient.send({ type: "desktop_control", action: "emergency_stop" });
-      wsClient.killSwitch();
+      if (useStore.getState().desktopControlEnabled) setBarehandsMode("off");
     };
     const onJarvisAction = (ev: Event) => {
       const action = (ev as CustomEvent).detail?.action as string | undefined;

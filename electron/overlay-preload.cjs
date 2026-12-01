@@ -1,6 +1,6 @@
 /**
  * Preload for the click-through desktop hands overlay.
- * Narrow IPC surface — landmark frames in, control clicks out.
+ * Receives tracker frames and desktop status.
  */
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -14,8 +14,5 @@ contextBridge.exposeInMainWorld("jarvisOverlay", {
     const wrapped = (_e, meta) => cb(meta);
     ipcRenderer.on("jarvis:overlay-meta", wrapped);
     return () => ipcRenderer.removeListener("jarvis:overlay-meta", wrapped);
-  },
-  send: (action, payload) => {
-    ipcRenderer.send("jarvis:overlay-action", { action, ...(payload || {}) });
   },
 });

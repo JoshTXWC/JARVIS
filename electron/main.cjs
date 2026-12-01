@@ -10,7 +10,7 @@
  * detection in the renderer ALSO opens the window (via IPC) so the user
  * can speak from anywhere.
  */
-const { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, screen, session, shell, powerSaveBlocker } = require("electron");
+const { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, screen, session, shell, powerMonitor, powerSaveBlocker } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
@@ -41,7 +41,10 @@ let overlayWanted = false;
 let handsPowerBlockerId = null;
 let injectProc = null;
 let injectArmed = false;
-let injectBuf = "";
+let injectWatchdog = null;
+let lastHandsFrameAt = 0;
+let gestureInputHeld = false;
+let overlayMeta = null;
 let backendExitCode = null;   // set if the spawned backend dies before it's healthy
 
 // ── backend lifecycle ─────────────────────────────────────────────────────
@@ -156,6 +159,17 @@ function rebuildTrayMenu() {
       label: "Toggle visibility (Ctrl+Shift+Space)",
       click: () => toggleVisibility(),
     },
+    ...(process.platform === "win32" ? [
+      {
+        label: "Toggle BareHands Desktop (Ctrl+Shift+Alt+M)",
+        click: () => desktopAction("toggle-desktop"),
+      },
+      {
+        label: "Pause / resume BareHands (Ctrl+Shift+Alt+P)",
+        click: () => desktopAction("toggle-pause"),
+      },
+      { label: "Stop BareHands", click: stopDesktopFromShell },
+    ] : []),
     { type: "separator" },
     {
       label: "Quit JARVIS",
@@ -410,6 +424,17 @@ function createWindow() {
     return { action: "deny" };
   });
 
+  mainWindow.webContents.on("render-process-gone", () => {
+    disarmDesktop();
+    closeDesktopOverlay();
+  });
+  mainWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (!inPlace && mainFrame) {
+      disarmDesktop();
+      closeDesktopOverlay();
+    }
+  });
+
   mainWindow.webContents.on("will-navigate", (e, url) => {
     if (!url.startsWith(BACKEND_URL)) {
       e.preventDefault();
@@ -495,6 +520,16 @@ function virtualDisplayBounds() {
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
+function sendOverlayMeta() {
+  if (!overlayMeta || !overlayWindow || overlayWindow.isDestroyed()) return;
+  const virtual = virtualDisplayBounds();
+  const primary = screen.getPrimaryDisplay().workArea;
+  overlayWindow.webContents.send("jarvis:overlay-meta", {
+    ...overlayMeta,
+    chipPosition: { x: primary.x - virtual.x + 16, y: primary.y - virtual.y + primary.height - 76 },
+  });
+}
+
 function overlayHtmlCandidates() {
   return [
     path.join(PROJECT_ROOT, "web", "dist", "desktop-overlay.html"),
@@ -546,12 +581,7 @@ function createOverlayWindow() {
     try {
       overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     } catch { /* noop */ }
-    // Click-through except CSS pointer-events:auto (control chip).
-    try {
-      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
-    } catch {
-      overlayWindow.setIgnoreMouseEvents(true);
-    }
+    overlayWindow.setIgnoreMouseEvents(true);
   };
   applyTopmost();
 
@@ -563,6 +593,7 @@ function createOverlayWindow() {
     console.log("[electron] desktop hands overlay ready", overlayWindow.getBounds());
   });
 
+  overlayWindow.webContents.on("did-finish-load", sendOverlayMeta);
   overlayWindow.webContents.on("did-fail-load", (_e, code, desc, url) => {
     console.error("[electron] overlay failed to load", code, desc, url);
   });
@@ -597,6 +628,7 @@ function openDesktopOverlay() {
 function closeDesktopOverlay() {
   overlayWanted = false;
   if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send("jarvis:overlay-frame", { lost: true });
     overlayWindow.hide();
   }
 }
@@ -608,7 +640,7 @@ function venvPython() {
 }
 
 function ensureInjectWorker() {
-  if (injectProc && injectProc.exitCode == null) return injectProc;
+  if (injectProc && injectProc.exitCode === null) return injectProc;
   const py = venvPython();
   if (!fs.existsSync(py)) {
     console.error("[electron] inject worker: venv python missing", py);
@@ -622,54 +654,101 @@ function ensureInjectWorker() {
     // CREATE_NO_WINDOW — keep a console from flashing on each restart.
     ...(process.platform === "win32" ? { creationFlags: 0x08000000 } : {}),
   });
-  injectBuf = "";
-  injectProc.stdout.on("data", (chunk) => {
-    injectBuf += chunk.toString("utf8");
-    let idx;
-    while ((idx = injectBuf.indexOf("\n")) >= 0) {
-      const line = injectBuf.slice(0, idx).trim();
-      injectBuf = injectBuf.slice(idx + 1);
-      if (line) console.log("[inject]", line);
-    }
-  });
-  injectProc.stderr.on("data", (chunk) => {
-    console.warn("[inject:err]", chunk.toString("utf8"));
-  });
-  injectProc.on("exit", (code) => {
-    console.log("[electron] inject worker exited", code);
+  const proc = injectProc;
+  proc.stdout.on("data", (data) => console.log("[inject]", data.toString("utf8").trim()));
+  proc.stderr.on("data", (data) => console.warn("[inject]", data.toString("utf8").trim()));
+  const onError = (error) => console.warn("[electron] desktop input worker:", error);
+  proc.stdin.on("error", onError);
+  proc.on("error", onError);
+  proc.on("close", () => {
+    if (injectProc !== proc) return;
     injectProc = null;
+    if (injectArmed) stopDesktopFromShell();
   });
-  console.log("[electron] inject worker started pid=", injectProc.pid);
-  return injectProc;
+  return proc;
+}
+
+function disarmDesktop() {
+  injectArmed = false;
+  gestureInputHeld = false;
+  clearInterval(injectWatchdog);
+  injectWatchdog = null;
+  writeInjectRaw({ op: "release" });
 }
 
 function stopInjectWorker() {
-  injectArmed = false;
-  if (!injectProc) return;
-  try {
-    injectProc.stdin.write(JSON.stringify({ op: "release" }) + "\n");
-    injectProc.stdin.write(JSON.stringify({ op: "cursor_show" }) + "\n");
-  } catch { /* noop */ }
-  try {
-    injectProc.kill();
-  } catch { /* noop */ }
-  injectProc = null;
+  disarmDesktop();
+  // Closing stdin lets the worker release any held input before exiting.
+  injectProc?.stdin.end();
 }
 
 function writeInjectRaw(op) {
-  if (!op || !op.op) return;
-  const proc = ensureInjectWorker();
-  if (!proc || !proc.stdin || !proc.stdin.writable) return;
-  try {
-    proc.stdin.write(JSON.stringify(op) + "\n");
-  } catch (e) {
-    console.warn("[electron] inject write failed", e);
+  if (injectProc?.stdin.writable) injectProc.stdin.write(JSON.stringify(op) + "\n");
+}
+
+function armDesktop() {
+  if (injectArmed || process.platform !== "win32") return;
+  if (!ensureInjectWorker()) {
+    stopDesktopFromShell();
+    return;
+  }
+  injectArmed = true;
+  lastHandsFrameAt = Date.now();
+  injectWatchdog = setInterval(() => {
+    if (gestureInputHeld && Date.now() - lastHandsFrameAt > 450) stopDesktopFromShell();
+  }, 100);
+}
+
+function inputFromHud(event) {
+  return mainWindow && !mainWindow.isDestroyed() &&
+    event.sender === mainWindow.webContents &&
+    event.senderFrame === mainWindow.webContents.mainFrame &&
+    event.senderFrame.url.startsWith(BACKEND_URL + "/");
+}
+
+function sendInjectFrame(payload) {
+  if (!injectArmed) return;
+  const ops = Array.isArray(payload) ? payload : [payload];
+  if (ops.length > 8) return;
+  lastHandsFrameAt = Date.now();
+  for (const op of ops) {
+    if (!op || typeof op !== "object") continue;
+    if (["move", "win_grab", "win_drag"].includes(op.op)) {
+      if (!Number.isInteger(op.x) || !Number.isInteger(op.y)) continue;
+      const point = screen.dipToScreenPoint({ x: op.x, y: op.y });
+      if (op.op === "win_grab") {
+        const handle = overlayWindow?.getNativeWindowHandle();
+        const hwnd = handle?.length === 8 ? handle.readBigUInt64LE().toString() : handle?.readUInt32LE().toString();
+        writeInjectRaw({ op: "win_grab", ...point, overlay_hwnd: hwnd });
+        gestureInputHeld = true;
+      } else {
+        writeInjectRaw({ op: op.op, ...point });
+      }
+    } else if (["click", "down", "up"].includes(op.op) && ["left", "right"].includes(op.button)) {
+      if (op.op !== "click") gestureInputHeld = op.op === "down";
+      writeInjectRaw({ op: op.op, button: op.button });
+    } else if (op.op === "scroll" && [op.dx, op.dy].every((n) => Number.isInteger(n) && Math.abs(n) <= 5)) {
+      writeInjectRaw({ op: "scroll", dx: op.dx, dy: op.dy });
+    } else if (op.op === "shortcut" && typeof op.action === "string" && op.action.length <= 24) {
+      writeInjectRaw({ op: "shortcut", action: op.action });
+    } else if (op.op === "release" || op.op === "win_drop") {
+      gestureInputHeld = false;
+      writeInjectRaw({ op: op.op });
+    }
   }
 }
 
-function sendInjectOp(op) {
-  if (!injectArmed) return;
-  writeInjectRaw(op);
+function desktopAction(action) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("jarvis:desktop-overlay-action", { action });
+  }
+}
+
+function stopDesktopFromShell() {
+  disarmDesktop();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("jarvis:desktop-emergency-stop");
+  }
 }
 
 function installIpc() {
@@ -683,23 +762,18 @@ function installIpc() {
 
   ipcMain.on("jarvis:desktop-overlay-open", () => openDesktopOverlay());
   ipcMain.on("jarvis:desktop-overlay-close", () => closeDesktopOverlay());
-  ipcMain.handle("jarvis:virtual-screen", () => virtualDisplayBounds());
-  ipcMain.on("jarvis:desktop-inject-arm", (_e, payload) => {
-    const armed = !!(payload && payload.armed);
-    injectArmed = armed;
-    if (armed) {
-      ensureInjectWorker();
-      writeInjectRaw({ op: "cursor_hide" });
-      console.log("[electron] desktop inject ARMED");
-    } else {
-      writeInjectRaw({ op: "release" });
-      writeInjectRaw({ op: "win_drop" });
-      writeInjectRaw({ op: "cursor_show" });
-      console.log("[electron] desktop inject disarmed");
-    }
+  ipcMain.handle("jarvis:desktop-layout", (event) => inputFromHud(event) ? {
+    bounds: virtualDisplayBounds(),
+    primaryId: screen.getPrimaryDisplay().id,
+    displays: screen.getAllDisplays().map(({ id, bounds }) => ({ id, ...bounds })),
+  } : null);
+  ipcMain.on("jarvis:desktop-inject-arm", (event, payload) => {
+    if (!inputFromHud(event)) return;
+    if (payload?.armed === true) armDesktop();
+    else disarmDesktop();
   });
-  ipcMain.on("jarvis:desktop-input", (_e, op) => {
-    sendInjectOp(op);
+  ipcMain.on("jarvis:desktop-input", (event, frame) => {
+    if (inputFromHud(event)) sendInjectFrame(frame);
   });
   ipcMain.on("jarvis:hands-active", (_e, active) => {
     // Prevent OS/app suspension while the webcam tracker must keep running.
@@ -723,16 +797,10 @@ function installIpc() {
       overlayWindow.webContents.send("jarvis:overlay-frame", frame);
     }
   });
-  ipcMain.on("jarvis:desktop-overlay-meta", (_e, meta) => {
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send("jarvis:overlay-meta", meta);
-    }
-  });
-  ipcMain.on("jarvis:overlay-action", (_e, payload) => {
-    // Forward overlay chip actions to the main HUD renderer.
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("jarvis:desktop-overlay-action", payload);
-    }
+  ipcMain.on("jarvis:desktop-overlay-meta", (event, meta) => {
+    if (!inputFromHud(event)) return;
+    overlayMeta = { ...overlayMeta, ...meta };
+    sendOverlayMeta();
   });
 }
 
@@ -743,36 +811,15 @@ function installShortcuts() {
   const ok = globalShortcut.register(accel, toggleVisibility);
   if (!ok) console.warn("[electron] failed to register", accel);
 
-  // Barehands 2.0 emergency stop — always available while Electron is running.
-  const stopAccel = "CommandOrControl+Shift+Alt+Escape";
-  if (!globalShortcut.register(stopAccel, () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("jarvis:desktop-emergency-stop");
+  if (process.platform === "win32") {
+    const shortcuts = [
+      ["Control+Shift+Alt+Escape", stopDesktopFromShell],
+      ["Control+Shift+Alt+P", () => desktopAction("toggle-pause")],
+      ["Control+Shift+Alt+M", () => desktopAction("toggle-desktop")],
+    ];
+    for (const [key, action] of shortcuts) {
+      if (!globalShortcut.register(key, action)) console.warn("[electron] failed to register", key);
     }
-  })) {
-    console.warn("[electron] failed to register", stopAccel);
-  }
-
-  const pauseAccel = "CommandOrControl+Shift+Alt+P";
-  if (!globalShortcut.register(pauseAccel, () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("jarvis:desktop-overlay-action", {
-        action: "toggle-pause",
-      });
-    }
-  })) {
-    console.warn("[electron] failed to register", pauseAccel);
-  }
-
-  const modeAccel = "CommandOrControl+Shift+Alt+M";
-  if (!globalShortcut.register(modeAccel, () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("jarvis:desktop-overlay-action", {
-        action: "cycle-mode",
-      });
-    }
-  })) {
-    console.warn("[electron] failed to register", modeAccel);
   }
 }
 
@@ -792,6 +839,9 @@ if (!singleInstance) {
     createWindow();
     createTray();
     installShortcuts();
+    const stopActiveHands = () => { if (injectArmed) stopDesktopFromShell(); };
+    powerMonitor.on("suspend", stopActiveHands);
+    powerMonitor.on("lock-screen", stopActiveHands);
     loadApp();
 
     const refitOverlay = () => {
@@ -800,7 +850,10 @@ if (!singleInstance) {
       }
     };
     const onDisplayChange = () => {
+      if (injectArmed) disarmDesktop();
+      mainWindow?.webContents.send("jarvis:desktop-layout-changed");
       refitOverlay();
+      sendOverlayMeta();
       ensureMainWindowOnScreen();
     };
     screen.on("display-added", onDisplayChange);

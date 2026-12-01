@@ -309,3 +309,37 @@ class TestServiceAuthGates:
         out = svc.ingest_frame({"t": 1, "hands": [_pinch_hand()]})
         assert out.get("injected") is False
         assert inp.events == []
+
+
+def test_electron_worker_handles_shortcuts_and_releases_input(monkeypatch):
+    import io
+    import json
+
+    from jarvis.integrations.desktop_control import inject_worker
+
+    inputs = MockInput()
+    windows = MockWindow(windows=[
+        WindowInfo(1, "Editor", ScreenRect(100, 100, 400, 300)),
+        WindowInfo(2, "Hands overlay", ScreenRect(0, 0, 1920, 1080)),
+    ])
+    lines = [
+        {"op": "shortcut", "action": "copy"},
+        {"op": "shortcut", "action": "keyboard"},
+        {"op": "shortcut", "action": "arbitrary", "keys": ["win", "r"]},
+        {"op": "scroll", "dx": 2, "dy": -1},
+        {"op": "win_grab", "x": 200, "y": 200, "overlay_hwnd": "2"},
+        {"op": "win_drag", "x": 400, "y": 300},
+        {"op": "down", "button": "left"},
+    ]
+    monkeypatch.setattr(inject_worker, "create_input_backend", lambda: inputs)
+    monkeypatch.setattr(inject_worker, "create_window_backend", lambda: windows)
+    monkeypatch.setattr(inject_worker.sys, "stdin", io.StringIO("\n".join(map(json.dumps, lines))))
+
+    assert inject_worker.main() == 0
+    assert [event[1] for event in inputs.events if event[0] == "keys"] == [
+        ("ctrl", "c"), ("win", "ctrl", "o"),
+    ]
+    assert ("scroll", -1) in inputs.events
+    assert ("scroll_horizontal", 2) in inputs.events
+    assert windows.moves == [(1, 300, 200, 400, 300)]
+    assert not inputs.buttons_down

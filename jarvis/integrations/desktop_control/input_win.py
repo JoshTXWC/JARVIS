@@ -19,8 +19,10 @@ MOUSEEVENTF_RIGHTUP = 0x0010
 MOUSEEVENTF_MIDDLEDOWN = 0x0020
 MOUSEEVENTF_MIDDLEUP = 0x0040
 MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
 MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
+KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
 WHEEL_DELTA = 120
 
@@ -82,8 +84,11 @@ VK = {
     "tab": 0x09,
     "esc": 0x1B,
     "escape": 0x1B,
-    "d": 0x44,
-    "s": 0x53,
+    "page_up": 0x21,
+    "page_down": 0x22,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
 }
 
 
@@ -98,8 +103,8 @@ def _virtual_screen() -> tuple[int, int, int, int]:
 def _abs_coords(x: int, y: int) -> tuple[int, int]:
     vx, vy, vw, vh = _virtual_screen()
     # SendInput absolute range is 0..65535 across the virtual desktop when VIRTUALDESK set.
-    ax = int((x - vx) * 65535 / max(vw - 1, 1))
-    ay = int((y - vy) * 65535 / max(vh - 1, 1))
+    ax = int((x - vx + 0.5) * 65536 / vw)
+    ay = int((y - vy + 0.5) * 65536 / vh)
     return max(0, min(65535, ax)), max(0, min(65535, ay))
 
 
@@ -107,9 +112,9 @@ class Win32Input:
     def __init__(self) -> None:
         self._down: set[str] = set()
 
-    def _send(self, *inputs: INPUT) -> None:
+    def _send(self, *inputs: INPUT) -> int:
         arr = (INPUT * len(inputs))(*inputs)
-        _SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        return _SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
 
     def move_to(self, x: int, y: int) -> None:
         ax, ay = _abs_coords(int(x), int(y))
@@ -146,12 +151,12 @@ class Win32Input:
         self.mouse_down(button)
         self.mouse_up(button)
 
-    def scroll(self, dy: int) -> None:
-        # Positive dy = scroll up (away from user) in Win32 wheel.
-        data = int(-dy) * WHEEL_DELTA
-        inp = INPUT(type=INPUT_MOUSE)
-        inp.union.mi = MOUSEINPUT(0, 0, data & 0xFFFFFFFF, MOUSEEVENTF_WHEEL, 0, 0)
-        self._send(inp)
+    def scroll(self, dy: int, dx: int = 0) -> None:
+        for delta, flag in ((-dy, MOUSEEVENTF_WHEEL), (dx, MOUSEEVENTF_HWHEEL)):
+            if delta:
+                inp = INPUT(type=INPUT_MOUSE)
+                inp.union.mi = MOUSEINPUT(0, 0, (delta * WHEEL_DELTA) & 0xFFFFFFFF, flag, 0, 0)
+                self._send(inp)
 
     def key_combo(self, *vk_or_names: str) -> None:
         codes = []
@@ -163,17 +168,22 @@ class Win32Input:
                 codes.append(ord(key.upper()))
             else:
                 raise ValueError(f"unknown key: {name}")
+        extended = {0x21, 0x22, 0x25, 0x26, 0x27, 0x5B}
         downs = []
         for code in codes:
             inp = INPUT(type=INPUT_KEYBOARD)
-            inp.union.ki = KEYBDINPUT(code, 0, 0, 0, 0)
+            inp.union.ki = KEYBDINPUT(code, 0, KEYEVENTF_EXTENDEDKEY if code in extended else 0, 0, 0)
             downs.append(inp)
         ups = []
         for code in reversed(codes):
             inp = INPUT(type=INPUT_KEYBOARD)
-            inp.union.ki = KEYBDINPUT(code, 0, KEYEVENTF_KEYUP, 0, 0)
+            flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if code in extended else 0)
+            inp.union.ki = KEYBDINPUT(code, 0, flags, 0, 0)
             ups.append(inp)
-        self._send(*(downs + ups))
+        sent = self._send(*(downs + ups))
+        if 0 < sent < len(downs) + len(ups):
+            # Release modifiers if Windows accepted only part of the chord.
+            self._send(*ups)
 
     def release_all(self) -> None:
         for b in list(self._down):
