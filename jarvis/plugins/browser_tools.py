@@ -1,7 +1,8 @@
-"""Visible Playwright browser control tools."""
+"""Browser tools — prefer the user's default OS browser; Playwright is optional."""
 from __future__ import annotations
 
 import re
+import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 
@@ -52,14 +53,9 @@ def register(registry):
     @tool(
         name="browser_open",
         description=(
-            "LAST-RESORT navigation — opens a visible external Chromium "
-            "window. Only use when the user EXPLICITLY says 'open browser' "
-            "or 'open in browser' AND provides a concrete URL. "
-            "Do NOT use for general information retrieval, news, research, "
-            "search, images, or videos — those MUST go through `web_search` "
-            "/ `image_search` / `video_search` so results render inside the "
-            "JARVIS Media Bay. For inline embedding (no popup), use "
-            "`open_inline`."
+            "Open a URL in the user's DEFAULT system browser (Chrome/Edge/etc). "
+            "Use whenever the user asks to open a website, GitHub, docs, or any "
+            "link. Do NOT embed pages inside JARVIS — always use the real browser app."
         ),
         permission=Permission.SAFE,
         parameters={
@@ -67,21 +63,21 @@ def register(registry):
             "properties": {"url": {"type": "string"}},
             "required": ["url"],
         },
-        preview=lambda a: f"open external browser -> {a.get('url','')}",
+        preview=lambda a: f"open system browser -> {a.get('url','')}",
     )
     async def browser_open(url: str) -> str:
-        page = await controller.page()
         target = _normalise_url(url)
-        await page.goto(target, wait_until="domcontentloaded", timeout=30_000)
-        return await _page_status(page)
+        opened = webbrowser.open(target, new=2)
+        if not opened:
+            return f"Could not open system browser for {target}"
+        return f"Opened in system browser: {target}"
 
     @tool(
         name="browser_search",
         description=(
-            "Search the web via a VISIBLE external Chromium window. Use "
-            "ONLY when the user explicitly requests the visible browser. "
-            "For all standard search intents prefer `web_search` (cards "
-            "render in the Media Bay)."
+            "Open a web search in the user's DEFAULT system browser. "
+            "Same outcome as `web_search` for visual browsing — prefer either "
+            "when the user asks to search or look something up."
         ),
         permission=Permission.SAFE,
         parameters={
@@ -92,21 +88,14 @@ def register(registry):
             },
             "required": ["query"],
         },
-        preview=lambda a: f"browser search for: {a.get('query','')}",
+        preview=lambda a: f"system browser search: {a.get('query','')}",
     )
     async def browser_search(query: str, max_results: int = 5) -> str:
-        page = await controller.page()
-        await page.goto(f"https://html.duckduckgo.com/html/?q={quote_plus(query)}", wait_until="domcontentloaded", timeout=30_000)
-        try:
-            await page.wait_for_selector(".result, .results_links", timeout=10_000)
-        except Exception:
-            pass
-        results = await _extract_results(page, max_results)
-        for result in results:
-            result["url"] = _decode_ddg_url(result.get("url", ""))
-        if results:
-            return _format_results(results, max_results)
-        return await _page_status(page)
+        target = "https://duckduckgo.com/?q=" + quote_plus(query or "")
+        opened = webbrowser.open(target, new=2)
+        if not opened:
+            return f"Could not open system browser for search: {query}"
+        return f"Opened search in system browser: {query}"
 
     @tool(
         name="browser_current",

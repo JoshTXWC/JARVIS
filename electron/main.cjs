@@ -34,10 +34,12 @@ const FULL_H = 1000;
 
 let mainWindow = null;
 let overlayWindow = null;
+let voiceOverlayWindow = null;
 let backend = null;
 let tray = null;
 let isQuiting = false;
 let overlayWanted = false;
+let voiceOverlayWanted = false;
 let handsPowerBlockerId = null;
 let injectProc = null;
 let injectArmed = false;
@@ -366,7 +368,7 @@ function createWindow() {
     y: display.bounds.y,
     minWidth: 1024,
     minHeight: 700,
-    backgroundColor: "#080D14",
+    backgroundColor: "#121417",
     show: false,
     frame: false,
     transparent: false,
@@ -578,6 +580,77 @@ function createOverlayWindow() {
   return overlayWindow;
 }
 
+function voiceOverlayHtmlCandidates() {
+  return [
+    path.join(PROJECT_ROOT, "web", "dist", "voice-overlay.html"),
+    path.join(PROJECT_ROOT, "web", "public", "voice-overlay.html"),
+  ];
+}
+
+function createVoiceOverlayWindow() {
+  if (voiceOverlayWindow && !voiceOverlayWindow.isDestroyed()) return voiceOverlayWindow;
+  const display = screen.getPrimaryDisplay();
+  const { width, height, x, y } = display.workArea;
+  const w = 380;
+  const h = 96;
+  voiceOverlayWindow = new BrowserWindow({
+    x: x + width - w - 12,
+    y: y + height - h - 12,
+    width: w,
+    height: h,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    resizable: false,
+    movable: true,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: path.join(__dirname, "voice-overlay-preload.cjs"),
+      backgroundThrottling: false,
+    },
+  });
+
+  try {
+    voiceOverlayWindow.setAlwaysOnTop(true, "screen-saver", 1);
+  } catch {
+    try { voiceOverlayWindow.setAlwaysOnTop(true, "screen-saver"); }
+    catch { voiceOverlayWindow.setAlwaysOnTop(true); }
+  }
+  try {
+    voiceOverlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch { /* noop */ }
+
+  const local = voiceOverlayHtmlCandidates().find((p) => fs.existsSync(p));
+  if (local) voiceOverlayWindow.loadFile(local);
+  else voiceOverlayWindow.loadURL(`${BACKEND_URL}/voice-overlay.html`);
+
+  voiceOverlayWindow.on("closed", () => { voiceOverlayWindow = null; });
+  return voiceOverlayWindow;
+}
+
+function openVoiceOverlay() {
+  voiceOverlayWanted = true;
+  const win = createVoiceOverlayWindow();
+  if (!win.isVisible()) win.showInactive();
+}
+
+function closeVoiceOverlay() {
+  voiceOverlayWanted = false;
+  if (voiceOverlayWindow && !voiceOverlayWindow.isDestroyed()) {
+    voiceOverlayWindow.hide();
+  }
+}
+
 function openDesktopOverlay() {
   overlayWanted = true;
   const win = createOverlayWindow();
@@ -732,6 +805,28 @@ function installIpc() {
     // Forward overlay chip actions to the main HUD renderer.
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("jarvis:desktop-overlay-action", payload);
+    }
+  });
+
+  ipcMain.on("jarvis:voice-overlay-open", () => openVoiceOverlay());
+  ipcMain.on("jarvis:voice-overlay-close", () => closeVoiceOverlay());
+  ipcMain.on("jarvis:voice-overlay-state", (_e, state) => {
+    const active = !!(state && state.active);
+    if (active) openVoiceOverlay();
+    else closeVoiceOverlay();
+    if (voiceOverlayWindow && !voiceOverlayWindow.isDestroyed()) {
+      voiceOverlayWindow.webContents.send("jarvis:voice-overlay-state", state || { active: false });
+    }
+  });
+  ipcMain.on("jarvis:voice-overlay-action", (_e, payload) => {
+    const action = payload && payload.action;
+    if (action === "expand") {
+      showWindow();
+      closeVoiceOverlay();
+    } else if (action === "stop") {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("jarvis:voice-overlay-action", { action: "stop" });
+      }
     }
   });
 }

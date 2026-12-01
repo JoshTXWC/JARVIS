@@ -196,21 +196,30 @@ class BrainReply:
 
 
 REACT_INSTRUCTIONS = """\
-You have access to tools. To call a tool, output a single block:
+You have access to tools. Prefer the provider's native function/tool-calling
+API when available. If you must call a tool in plain text, output EXACTLY one
+block like this (nothing else in that turn):
 
 <tool_call>
 {"name": "<tool_name>", "args": {<json-args>}}
 </tool_call>
 
-Never invent tags like <web_search> or <shell_command>. The only valid tool
-syntax is the JSON <tool_call> block above.
-
-After you receive the tool result (as a user message), you may call another
-tool or write a final reply to the user. Do NOT wrap your final reply in
-<tool_call>. Only emit one tool_call per turn. Think briefly inside
-<thinking>...</thinking> if you need to plan; that block will be hidden
-from the user. Keep replies short and concrete.
+Rules:
+- Use the key "args" (not "parameters"). Escape every quote inside string values.
+- Never invent tags like <web_search> or <shell_command>.
+- Never dump raw JSON tool calls as your reply to the user.
+- Only emit one tool_call per turn. After the tool result arrives, answer the
+  user in plain language or call another tool.
+- Optional planning goes in <thinking>...</thinking> (hidden from the user).
+- Keep final replies short and concrete.
 """
+
+# Bare JSON tool dumps some local models emit instead of <tool_call> / native APIs.
+BARE_TOOL_JSON_RE = re.compile(
+    r'\{\s*"name"\s*:\s*"(?P<name>[^"]+)"\s*,\s*'
+    r'"(?:parameters|args|arguments)"\s*:\s*\{',
+    re.DOTALL,
+)
 
 
 class LLMBrain:
@@ -238,8 +247,9 @@ class LLMBrain:
     # ------------------------------------------------------------------
     def build_system_prompt(self, persona: str, tools_doc: str) -> str:
         parts = [persona.strip()]
-        if not self.mc.native_tool_calls:
-            parts.append(REACT_INSTRUCTIONS)
+        # Always include the ReAct fallback — local models often ignore native
+        # tool APIs and dump JSON into content instead.
+        parts.append(REACT_INSTRUCTIONS)
         if tools_doc:
             parts.append("Available tools:\n" + tools_doc)
         return "\n\n".join(parts)
@@ -669,23 +679,130 @@ def _normalise_messages(messages: list[dict]) -> list[dict[str, Any]]:
     return out
 
 
+def _tool_args_from_obj(obj: dict[str, Any]) -> dict[str, Any]:
+    args = obj.get("args") or obj.get("arguments") or obj.get("parameters") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            args = {"_raw": args}
+    return args if isinstance(args, dict) else {"_raw": args}
+
+
+def _loads_tool_payload(payload: str) -> dict[str, Any] | None:
+    """Parse a tool-call JSON object, repairing common local-model mistakes."""
+    payload = (payload or "").strip()
+    if not payload:
+        return None
+    try:
+        obj = json.loads(payload)
+        return obj if isinstance(obj, dict) else None
+    except json.JSONDecodeError:
+        pass
+
+    # Salvage: {"name":"run_python","parameters":{"code":"print("Hi")", ...}}
+    name_m = re.search(r'"name"\s*:\s*"([^"]+)"', payload)
+    if not name_m:
+        return None
+    name = name_m.group(1).strip()
+    args: dict[str, Any] = {}
+
+    def _field_after(key: str) -> str | None:
+        """Read a string field that may contain unescaped quotes until a sibling key."""
+        m = re.search(rf'"{re.escape(key)}"\s*:\s*"', payload)
+        if not m:
+            return None
+        rest = payload[m.end():]
+        # Prefer ending at the next known sibling key (args/timeout/cwd/path/query…).
+        end = re.search(
+            r'",\s*"(?:args|arguments|timeout|cwd|path|query|url|command|cmd|goal|code)"\s*:',
+            rest,
+        )
+        if end:
+            return rest[: end.start()]
+        # Or closing the object:  "  }
+        end2 = re.search(r'"\s*\}', rest)
+        if end2:
+            return rest[: end2.start()]
+        return rest.rstrip().rstrip("}").rstrip().rstrip('"')
+
+    for key in ("code", "command", "cmd", "query", "url", "path", "goal"):
+        val = _field_after(key)
+        if val is not None and key not in args:
+            args[key] = val
+
+    timeout_m = re.search(r'"timeout"\s*:\s*"?(\d+)"?', payload)
+    if timeout_m:
+        try:
+            args["timeout"] = int(timeout_m.group(1))
+        except ValueError:
+            pass
+
+    args_str = _field_after("args")
+    if args_str is not None and "args" not in args and args_str not in ("{", ""):
+        # Only keep when it's a simple string argv, not a nested object start.
+        if not args_str.lstrip().startswith("{"):
+            args["args"] = args_str
+
+    if not args:
+        return None
+    return {"name": name, "args": args}
+
+
+def _extract_bare_tool_json_spans(text: str) -> list[tuple[int, int, str]]:
+    """Find top-level {...} spans that look like tool-call JSON objects."""
+    spans: list[tuple[int, int, str]] = []
+    for m in BARE_TOOL_JSON_RE.finditer(text or ""):
+        start = m.start()
+        depth = 0
+        end = -1
+        in_str = False
+        esc = False
+        for i, ch in enumerate(text[start:], start):
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i + 1
+                    break
+        if end > start:
+            spans.append((start, end, text[start:end]))
+    return spans
+
+
 def _parse_react_tool_calls(text: str) -> list[ToolCall]:
     calls: list[ToolCall] = []
     for m in TOOL_CALL_RE.finditer(text or ""):
-        payload = m.group(1).strip()
-        try:
-            obj = json.loads(payload)
-        except json.JSONDecodeError:
+        obj = _loads_tool_payload(m.group(1).strip())
+        if not obj:
             continue
         name = obj.get("name") or obj.get("tool")
-        args = obj.get("args") or obj.get("arguments") or {}
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except json.JSONDecodeError:
-                args = {"_raw": args}
+        args = _tool_args_from_obj(obj)
         if name:
-            calls.append(ToolCall(name=name, args=args, raw=m.group(0)))
+            calls.append(ToolCall(name=str(name), args=args, raw=m.group(0)))
+    if calls:
+        return calls
+
+    # Bare JSON dumps (no <tool_call> wrapper) — common with small local models.
+    for start, end, raw in _extract_bare_tool_json_spans(text or ""):
+        obj = _loads_tool_payload(raw)
+        if not obj:
+            continue
+        name = obj.get("name") or obj.get("tool")
+        args = _tool_args_from_obj(obj)
+        if name:
+            calls.append(ToolCall(name=str(name), args=args, raw=raw))
     if calls:
         return calls
 
@@ -720,6 +837,9 @@ def _strip_artifacts(text: str) -> str:
     if not text:
         return ""
     text = TOOL_CALL_RE.sub("", text)
+    # Remove bare tool-call JSON so it never shows as the assistant reply.
+    for start, end, _raw in reversed(_extract_bare_tool_json_spans(text)):
+        text = text[:start] + text[end:]
     text = XML_TOOL_RE.sub(
         lambda m: "" if m.group("name").lower() != "thinking" else m.group(0),
         text,

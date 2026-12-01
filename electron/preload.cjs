@@ -20,6 +20,9 @@ const ALLOWED_OUT = new Set([
   "jarvis:desktop-overlay-meta",
   "jarvis:desktop-input",
   "jarvis:desktop-inject-arm",
+  "jarvis:voice-overlay-open",
+  "jarvis:voice-overlay-close",
+  "jarvis:voice-overlay-state",
 ]);
 
 const ALLOWED_INVOKE = new Set(["jarvis:virtual-screen"]);
@@ -41,6 +44,7 @@ contextBridge.exposeInMainWorld("jarvis", {
       "jarvis:trigger-wake",
       "jarvis:desktop-overlay-action",
       "jarvis:desktop-emergency-stop",
+      "jarvis:voice-overlay-action",
     ]);
     if (!valid.has(channel)) return () => {};
     const wrapped = (_evt, ...args) => cb(...args);

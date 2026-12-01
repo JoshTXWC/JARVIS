@@ -34,11 +34,12 @@ export type CoverLayout = {
   offsetY: number;
 };
 
+/** Near-full frame — wide crops amplify motion and pull the cursor off the tip. */
 export const DEFAULT_CALIBRATION: CalibrationRect = {
-  x0: 0.12,
-  y0: 0.08,
-  x1: 0.88,
-  y1: 0.92,
+  x0: 0.04,
+  y0: 0.04,
+  x1: 0.96,
+  y1: 0.96,
 };
 
 export function clamp01(t: number): number {

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JARVIS Voice</title>
+    <link rel="stylesheet" href="./voice-overlay.css" />
+  </head>
+  <body>
+    <div id="chip" class="chip hidden" role="status">
+      <div class="orb" id="orb" aria-hidden="true"></div>
+      <div class="copy">
+        <div class="label" id="label">Listening</div>
+        <div class="text" id="text">Say something…</div>
+      </div>
+      <button type="button" class="btn" id="stop" title="Stop">■</button>
+      <button type="button" class="btn primary" id="expand" title="Open JARVIS">↗</button>
+    </div>
+    <script src="./voice-overlay.js"></script>
+  </body>
+</html>

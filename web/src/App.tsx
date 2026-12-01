@@ -8,12 +8,12 @@ import CommandPalette from "./components/HUD/CommandPalette";
 import IconDock from "./components/HUD/IconDock";
 import Reticle from "./components/HUD/Reticle";
 import ConfirmModal from "./components/Tools/ConfirmModal";
-import FullChatStage from "./components/Chat/FullChatStage";
 import Orb from "./components/Orb/Orb";
 import { getHealth } from "./lib/api";
+import { setHandsControlMode } from "./lib/hands/handsSession";
 import { useStore, nextId } from "./lib/store";
 import { refreshVoiceProfile, streamSpeak } from "./lib/voice";
-import { startWakeListening } from "./lib/wakeMic";
+import { startWakeListening, stopWakeListening } from "./lib/wakeMic";
 import { wsClient } from "./lib/ws";
 
 const Lightbox = lazy(() => import("./components/Media/Lightbox"));
@@ -27,7 +27,22 @@ export default function App() {
   const hiddenRef = useRef(false);
   const lastMediaLenRef = useRef(0);
   const undockPanel = useStore((s) => s.undockPanel);
+  const openWorkspace = useStore((s) => s.openWorkspace);
   const setOrb = useStore((s) => s.setOrb);
+  const theme = useStore((s) => s.theme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle("light", theme === "light");
+  }, [theme]);
+
+  // Force orb-centric (no full-chat stage).
+  useEffect(() => {
+    const st = useStore.getState();
+    if (st.backgroundMode !== "orb" && st.backgroundMode !== "neural") {
+      st.setBackgroundMode("orb");
+    }
+  }, []);
 
   useEffect(() => {
     wsClient.connect();
@@ -55,9 +70,8 @@ export default function App() {
     const cycleMode = () => {
       const st = useStore.getState();
       const next = st.desktopControlMode === "hud" ? "precision" : "hud";
-      st.setDesktopControlMode(next);
-      wsClient.send({ type: "desktop_control", action: "mode", mode: next });
-      window.jarvis?.send?.("jarvis:desktop-overlay-meta", { mode: next });
+      // Keep inject/overlay in sync — mode alone does not arm the OS cursor.
+      setHandsControlMode(next);
     };
     const onOverlayAction = (payload: any) => {
       const action = payload?.action;
@@ -75,11 +89,17 @@ export default function App() {
       wsClient.send({ type: "desktop_control", action: "emergency_stop" });
       wsClient.killSwitch();
     };
+    const onVoiceOverlayAction = (payload: any) => {
+      if (payload?.action === "stop") {
+        wsClient.killSwitch();
+        stopWakeListening();
+      }
+    };
     const onJarvisAction = (ev: Event) => {
       const action = (ev as CustomEvent).detail?.action as string | undefined;
       if (action === "open_jarvis") window.jarvis?.send?.("jarvis:show");
       else if (action === "open_settings") undockPanel("settings");
-      else if (action === "open_tools" || action === "open_workspace") undockPanel("chat");
+      else if (action === "open_tools" || action === "open_workspace") openWorkspace("media");
       else if (action === "activate_voice") void startWakeListening();
       else if (action === "open_command_palette") {
         window.dispatchEvent(new CustomEvent("jarvis:open-command-palette"));
@@ -87,13 +107,15 @@ export default function App() {
     };
     const offAction = window.jarvis?.on?.("jarvis:desktop-overlay-action", onOverlayAction);
     const offStop = window.jarvis?.on?.("jarvis:desktop-emergency-stop", onEmergency);
+    const offVoice = window.jarvis?.on?.("jarvis:voice-overlay-action", onVoiceOverlayAction);
     window.addEventListener("jarvis:desktop-action", onJarvisAction);
     return () => {
       offAction?.();
       offStop?.();
+      offVoice?.();
       window.removeEventListener("jarvis:desktop-action", onJarvisAction);
     };
-  }, [undockPanel]);
+  }, [undockPanel, openWorkspace]);
 
   useEffect(() => {
     let cancelled = false;
@@ -143,10 +165,44 @@ export default function App() {
     if (!j) return;
     const offVis = j.on("jarvis:visibility-changed", (visible: boolean) => {
       hiddenRef.current = !visible;
+      const st = useStore.getState();
+      const active =
+        !visible &&
+        (st.micEnabled ||
+          st.orbState === "listening" ||
+          st.orbState === "speaking" ||
+          st.orbState === "thinking" ||
+          st.orbState === "executing");
+      j.send?.("jarvis:voice-overlay-state", {
+        active,
+        orbState: st.orbState,
+        transcript: st.liveTranscript,
+      });
     });
     return () => {
       offVis?.();
     };
+  }, []);
+
+  useEffect(() => {
+    return useStore.subscribe((state) => {
+      if (!hiddenRef.current) {
+        window.jarvis?.send?.("jarvis:voice-overlay-state", { active: false });
+        return;
+      }
+      const active =
+        state.micEnabled ||
+        state.orbState === "listening" ||
+        state.orbState === "speaking" ||
+        state.orbState === "thinking" ||
+        state.orbState === "executing" ||
+        state.micMode === "speaking";
+      window.jarvis?.send?.("jarvis:voice-overlay-state", {
+        active,
+        orbState: state.orbState,
+        transcript: state.liveTranscript,
+      });
+    });
   }, []);
 
   useEffect(() => {
@@ -155,11 +211,8 @@ export default function App() {
     if (total > prev && hiddenRef.current) {
       (window as any).jarvis?.send?.("jarvis:show");
     }
-    if (total > prev && useStore.getState().backgroundMode !== "chat") {
-      undockPanel("chat");
-    }
     lastMediaLenRef.current = total;
-  }, [media, undockPanel]);
+  }, [media]);
 
   useEffect(() => {
     let lastLen = 0;
@@ -182,8 +235,6 @@ export default function App() {
 
   const pushChat = useStore((s) => s.pushChat);
   const booted = useStore((s) => s.booted);
-  const backgroundMode = useStore((s) => s.backgroundMode);
-  const chatStage = backgroundMode === "chat";
   const greetedRef = useRef(false);
   useEffect(() => {
     if (!booted || greetedRef.current) return;
@@ -199,15 +250,15 @@ export default function App() {
     }
     const t = setTimeout(() => {
       pushChat({ id: nextId(), role: "assistant", text, ts: Date.now() });
-      if (useStore.getState().backgroundMode !== "chat") undockPanel("chat");
+      // Ensure chat window is visible on first greeting.
+      undockPanel("chat");
     }, 600);
     return () => clearTimeout(t);
   }, [booted, pushChat, undockPanel]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden cc-root bg-background">
-      {!chatStage && <Orb variant="fullscreen" />}
-      {chatStage && <FullChatStage />}
+      <Orb variant="fullscreen" />
 
       <IconDock />
       <CanvasTiles />

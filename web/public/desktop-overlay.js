@@ -76,14 +76,15 @@
 
     // Outer ring radius contracts as pinch approaches
     const baseRing = 16;
+    const holdingClick = phase === "point_hold";
     const ringR = phase === "approach" || phase === "locked" || phase === "drag_ready"
       ? baseRing - approach * 8
-      : phase === "dragging"
+      : phase === "dragging" || holdingClick
         ? 14
         : 13;
 
-    // Hold progress arc (drag ready)
-    if (phase === "locked" || phase === "drag_ready") {
+    // Hold progress arc (point-click 1s or legacy drag-ready)
+    if (phase === "locked" || phase === "drag_ready" || holdingClick) {
       ctx.beginPath();
       ctx.strokeStyle = "rgba(34,211,238,0.25)";
       ctx.lineWidth = 2.5;
@@ -93,7 +94,7 @@
         ctx.beginPath();
         ctx.strokeStyle = phase === "drag_ready"
           ? "rgba(251,191,36,0.95)"
-          : "rgba(34,211,238,0.9)";
+          : "rgba(224,242,254,0.95)";
         ctx.lineWidth = 2.5;
         ctx.lineCap = "round";
         ctx.arc(c.x, c.y, ringR + 4, -Math.PI / 2, -Math.PI / 2 + hold * Math.PI * 2);
@@ -102,9 +103,9 @@
     }
 
     // Approach / lock ring
-    if (phase === "approach" || phase === "locked" || phase === "drag_ready" || phase === "releasing") {
+    if (phase === "approach" || phase === "locked" || phase === "drag_ready" || phase === "releasing" || holdingClick) {
       ctx.beginPath();
-      ctx.strokeStyle = phase === "locked" || phase === "drag_ready"
+      ctx.strokeStyle = phase === "locked" || phase === "drag_ready" || holdingClick
         ? "rgba(34,211,238," + (0.55 + pulse * 0.35) + ")"
         : "rgba(34,211,238,0.55)";
       ctx.lineWidth = 1.8;
@@ -259,7 +260,12 @@
 
   function tickPulse(ts) {
     state.pulseT = ts;
-    if (state.cursor && (state.cursor.phase === "locked" || state.cursor.phase === "drag_ready")) {
+    if (
+      state.cursor &&
+      (state.cursor.phase === "locked" ||
+        state.cursor.phase === "drag_ready" ||
+        state.cursor.phase === "point_hold")
+    ) {
       draw();
     }
     requestAnimationFrame(tickPulse);

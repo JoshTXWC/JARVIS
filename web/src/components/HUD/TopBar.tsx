@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 import { closeBarehands } from "../../lib/api";
+import {
+  startHandsSession,
+  stopHandsSession,
+} from "../../lib/hands/handsSession";
 import { useStore } from "../../lib/store";
 
 export default function TopBar() {
@@ -14,11 +18,15 @@ export default function TopBar() {
   const setBarehandsOpen = useStore((s) => s.setBarehandsOpen);
   const setBarehandsBusy = useStore((s) => s.setBarehandsBusy);
   const gestureEnabled = useStore((s) => s.gestureEnabled);
-  const setGestureEnabled = useStore((s) => s.setGestureEnabled);
+  const desktopControlEnabled = useStore((s) => s.desktopControlEnabled);
+  const desktopControlMode = useStore((s) => s.desktopControlMode);
   const backgroundMode = useStore((s) => s.backgroundMode);
   const setBackgroundMode = useStore((s) => s.setBackgroundMode);
 
-  const handsOn = gestureEnabled;
+  // Hands button = system-wide control (precision), not camera-only HUD.
+  const handsOn =
+    gestureEnabled &&
+    (!desktopControlEnabled || desktopControlMode === "precision" || desktopControlMode === "spatial");
   const stageFullscreen = barehandsOpen && !barehandsEmbed;
   const neuralOn = backgroundMode === "neural";
   const statusOk = connected && health?.status !== "error";
@@ -53,8 +61,8 @@ export default function TopBar() {
       }
       return;
     }
-    if (handsOn) {
-      setGestureEnabled(false);
+    if (gestureEnabled || handsOn) {
+      stopHandsSession();
       if (barehandsOpen) {
         setBarehandsBusy(true);
         try {
@@ -66,7 +74,8 @@ export default function TopBar() {
       }
       return;
     }
-    setGestureEnabled(true);
+    // Precision: OS cursor + gestures outside JARVIS (overlay + inject worker).
+    startHandsSession("precision");
   };
 
   const onSearch = (e: React.FormEvent) => {
@@ -143,8 +152,12 @@ export default function TopBar() {
           <NeuralIcon />
         </IconBtn>
         <IconBtn
-          title={handsOn || stageFullscreen ? "Disable Hands" : "Hands mode"}
-          active={handsOn || stageFullscreen}
+          title={
+            handsOn || stageFullscreen
+              ? "Disable Hands (desktop control)"
+              : "Hands — desktop cursor + gestures"
+          }
+          active={handsOn || stageFullscreen || gestureEnabled}
           onClick={() => void toggleHands()}
           disabled={!connected || barehandsBusy}
         >

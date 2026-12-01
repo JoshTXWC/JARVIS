@@ -196,7 +196,7 @@ def _build_web_search(m: re.Match) -> IntentMatch | None:
     return IntentMatch(
         name="web_search",
         tool_call=ToolCall("web_search", {"query": q, "max_results": 8}),
-        final_prefix=f"Search complete for “{q}”, sir.",
+        final_prefix=f"Opened search for “{q}” in your browser, sir.",
         raw_match=m.group(0),
     )
 
@@ -220,7 +220,7 @@ def _build_news_bare(m: re.Match) -> IntentMatch | None:
     return IntentMatch(
         name="web_search",
         tool_call=ToolCall("web_search", {"query": "latest news today", "max_results": 8}),
-        final_prefix="The latest headlines are in the Media Bay, sir.",
+        final_prefix="Opened the latest headlines in your browser, sir.",
         raw_match=m.group(0),
     )
 

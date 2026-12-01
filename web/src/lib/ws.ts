@@ -300,10 +300,13 @@ class JarvisWS {
             image_generate:  "Generating image now, sir. Stand by…",
             image_to_3d:     "Converting image to 3D model, sir. This will take a moment…",
             text_to_3d:      "Generating 3D model from text, sir. Stand by…",
-            web_search:      "Searching the web, sir…",
+            web_search:      "Opening search in your browser, sir…",
+            browser_search:  "Opening search in your browser, sir…",
             image_search:    "Searching for images, sir…",
             video_search:    "Searching for videos, sir…",
-            browser_open:    "Opening page, sir…",
+            browser_open:    "Opening your browser, sir…",
+            open_inline:     "Opening your browser, sir…",
+            github_open:     "Opening GitHub in your browser, sir…",
             run_shell:       "Running command, sir…",
             shell:           "Running command, sir…",
             search_memory:   "Searching memory, sir…",
@@ -317,6 +320,17 @@ class JarvisWS {
             // the global voiceEnabled toggle; mic auto-mutes during TTS via
             // the existing onTtsStart hook so we don't transcribe ourselves.
             speak(msg);
+          }
+          // Open floating windows for local visual tools (not system browser/GitHub).
+          const name = toolName.toLowerCase();
+          if (/shell|powershell|exec|run_shell|command/.test(name)) {
+            st.openWorkspace("terminal");
+          } else if (/image_generate|image_to_3d|video|webcam|camera|media_show/.test(name)) {
+            st.openWorkspace("media");
+          } else if (/3d|trellis|hunyuan|galaxy|memory/.test(name)) {
+            st.openWorkspace("model3d");
+          } else if (/write|edit|patch|file_/.test(name)) {
+            st.openWorkspace("code");
           }
         }
         break;

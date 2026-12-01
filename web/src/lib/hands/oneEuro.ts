@@ -18,38 +18,38 @@ export type OneEuroParams = {
 };
 
 export const DEFAULT_CURSOR_EURO: OneEuroParams = {
-  // Snappier tip follow so the cursor stays glued to landmark 8 while pointing.
-  minCutoff: 1.7,
-  beta: 0.05,
-  dCutoff: 1.1,
-  deadZone: 0.18,
-  maxJump: 200,
+  // Desktop-pixel filter: steadier at rest, still tracks deliberate moves.
+  minCutoff: 0.95,
+  beta: 0.022,
+  dCutoff: 1.0,
+  deadZone: 2.4,
+  maxJump: 160,
 };
 
 export const DEFAULT_VIZ_EURO: OneEuroParams = {
-  minCutoff: 2.5,
-  beta: 0.06,
-  dCutoff: 1.2,
-  deadZone: 0.15,
-  maxJump: 220,
+  minCutoff: 1.6,
+  beta: 0.04,
+  dCutoff: 1.1,
+  deadZone: 0.9,
+  maxJump: 180,
 };
 
 export const PRESET_FAST_EURO: OneEuroParams = {
-  minCutoff: 2.2,
-  beta: 0.07,
-  dCutoff: 1.3,
-  deadZone: 0.15,
-  maxJump: 260,
+  minCutoff: 1.4,
+  beta: 0.04,
+  dCutoff: 1.15,
+  deadZone: 1.6,
+  maxJump: 200,
 };
 
 export const PRESET_BALANCED_EURO: OneEuroParams = { ...DEFAULT_CURSOR_EURO };
 
 export const PRESET_PRECISION_EURO: OneEuroParams = {
   minCutoff: 0.7,
-  beta: 0.018,
+  beta: 0.014,
   dCutoff: 0.9,
-  deadZone: 0.55,
-  maxJump: 140,
+  deadZone: 3.2,
+  maxJump: 120,
 };
 
 function smoothingFactor(te: number, cutoff: number): number {

@@ -6,10 +6,10 @@ import { apiFetch } from "../../lib/session";
 import { startWakeListening, stopWakeListening } from "../../lib/wakeMic";
 import { resetAllLayouts } from "./Floating";
 import {
-  requestDesktopOverlay,
-  sendDesktopControlAction,
-  setDesktopInjectArmed,
-} from "../../lib/hands/desktopBridge";
+  setHandsControlMode,
+  startHandsSession,
+  stopHandsSession,
+} from "../../lib/hands/handsSession";
 
 export default function Settings() {
   const health = useStore((s) => s.health);
@@ -25,19 +25,12 @@ export default function Settings() {
   const setReader = useStore((s) => s.setReader);
   const prevSessionAvailable = useStore((s) => s.prevSessionAvailable);
   const restoreLastSession = useStore((s) => s.restoreLastSession);
-  const backgroundMode = useStore((s) => s.backgroundMode);
-  const setBackgroundMode = useStore((s) => s.setBackgroundMode);
-  const dockPanel = useStore((s) => s.dockPanel);
-  const undockPanel = useStore((s) => s.undockPanel);
+  const theme = useStore((s) => s.theme);
+  const setTheme = useStore((s) => s.setTheme);
 
   const gestureEnabled = useStore((s) => s.gestureEnabled);
-  const setGestureEnabled = useStore((s) => s.setGestureEnabled);
   const desktopEnabled = useStore((s) => s.desktopControlEnabled);
-  const setDesktopEnabled = useStore((s) => s.setDesktopControlEnabled);
   const mode = useStore((s) => s.desktopControlMode);
-  const setMode = useStore((s) => s.setDesktopControlMode);
-  const setOverlay = useStore((s) => s.setDesktopOverlayEnabled);
-  const setPaused = useStore((s) => s.setDesktopPaused);
   const voicePreset: "off" | "speak" | "wake" | "full" =
     !voiceEnabled && !(wakeEnabled && micEnabled)
       ? "off"
@@ -76,27 +69,11 @@ export default function Settings() {
 
   const setHandsPreset = async (preset: "off" | "hud" | "precision") => {
     if (preset === "off") {
-      setGestureEnabled(false);
-      setDesktopEnabled(false);
-      setOverlay(false);
-      setPaused(true);
-      setDesktopInjectArmed(false);
-      void sendDesktopControlAction("pause", { paused: true });
+      stopHandsSession();
       return;
     }
-    setGestureEnabled(true);
-    setDesktopEnabled(true);
-    setPaused(false);
-    setMode(preset === "precision" ? "precision" : "hud");
-    if (preset === "precision") {
-      setOverlay(true);
-      setDesktopInjectArmed(true);
-      void requestDesktopOverlay(true);
-    } else {
-      setOverlay(false);
-      setDesktopInjectArmed(false);
-    }
-    void sendDesktopControlAction("mode", { mode: preset === "precision" ? "precision" : "hud" });
+    if (!gestureEnabled) startHandsSession(preset);
+    else setHandsControlMode(preset);
   };
 
   const cleanSlate = async () => {
@@ -118,29 +95,17 @@ export default function Settings() {
         {health?.model?.model || "Local"} · {health?.model?.provider || "core"}
       </p>
 
-      <Section title="Display">
+      <Section title="Appearance">
         <div className="grid grid-cols-2 gap-2">
-          <Preset
-            active={backgroundMode === "orb" || backgroundMode === "neural"}
-            onClick={() => {
-              setBackgroundMode("orb");
-              undockPanel("chat");
-            }}
-          >
-            Orb stage
+          <Preset active={theme === "dark"} onClick={() => setTheme("dark")}>
+            Dark
           </Preset>
-          <Preset
-            active={backgroundMode === "chat"}
-            onClick={() => {
-              setBackgroundMode("chat");
-              dockPanel("chat");
-            }}
-          >
-            Full chat
+          <Preset active={theme === "light"} onClick={() => setTheme("light")}>
+            Light
           </Preset>
         </div>
         <p className="mt-2 text-[12px] text-[var(--text-secondary)]">
-          Full chat fills the background. The orb still animates while JARVIS responds.
+          Orb-centric canvas. Dock tools on the left; drag windows back to store them.
         </p>
       </Section>
 
@@ -161,11 +126,17 @@ export default function Settings() {
       <Section title="Hands">
         <div className="grid grid-cols-3 gap-2">
           <Preset active={handsPreset === "off"} onClick={() => void setHandsPreset("off")}>Off</Preset>
-          <Preset active={handsPreset === "hud"} onClick={() => void setHandsPreset("hud")}>HUD</Preset>
+          <Preset active={handsPreset === "hud"} onClick={() => void setHandsPreset("hud")}>
+            In-app
+          </Preset>
           <Preset active={handsPreset === "precision"} onClick={() => void setHandsPreset("precision")}>
-            Precision
+            Desktop
           </Preset>
         </div>
+        <p className="text-[11px] text-muted-foreground leading-snug">
+          Desktop moves the system cursor outside JARVIS (point 1s=click, fist=drag, pinch=scroll).
+          In-app only hits the HUD.
+        </p>
       </Section>
 
       <Section title="System">

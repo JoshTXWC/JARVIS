@@ -69,6 +69,46 @@ def register(registry):
         return pr
 
     @tool(
+        name="github_open",
+        description=(
+            "Open a GitHub page in the user's DEFAULT system browser "
+            "(repo, issues, PRs, or github.com). Use when the user asks to "
+            "open GitHub or look at a repo in the browser — never embed inside JARVIS."
+        ),
+        permission=Permission.SAFE,
+        parameters={
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "owner/name or full github URL. Empty = github.com"},
+                "path": {"type": "string", "description": "Optional path like /issues or /tree/main"},
+            },
+        },
+        preview=lambda a: f"open GitHub in browser -> {a.get('repo') or 'github.com'}",
+    )
+    async def github_open(repo: str = "", path: str = "") -> str:
+        import webbrowser
+        r = (repo or "").strip()
+        p = (path or "").strip()
+        if not r:
+            url = "https://github.com"
+        elif r.startswith(("http://", "https://")):
+            url = r
+        else:
+            m = _REPO_RE.match(r)
+            if m:
+                url = f"https://github.com/{m.group(1)}/{m.group(2)}"
+            else:
+                url = "https://github.com/" + r.lstrip("/")
+        if p:
+            if not p.startswith("/"):
+                p = "/" + p
+            url = url.rstrip("/") + p
+        opened = webbrowser.open(url, new=2)
+        if not opened:
+            return f"Could not open system browser for {url}"
+        return f"Opened in system browser: {url}"
+
+    @tool(
         name="github_status",
         description="Check GitHub connection: whether GITHUB_TOKEN is set and which account it belongs to.",
         permission=Permission.SAFE,

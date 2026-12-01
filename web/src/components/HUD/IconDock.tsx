@@ -1,43 +1,100 @@
 /**
- * Tool sidebar — Chat + Health + Settings. Click to undock; drop tiles here to store.
+ * Tool dock — fixed slots for known windows.
+ * Filled = docked (click to open). Empty = out on the canvas.
+ * Settings always sits at the bottom.
  */
 import type { ReactNode } from "react";
+import {
+  Box,
+  FolderOpen,
+  ImageIcon,
+  LayoutPanelLeft,
+  ListTodo,
+  MessageSquare,
+  Settings2,
+  Activity,
+  SquareTerminal,
+} from "lucide-react";
 import { useStore } from "../../lib/store";
-import { DOCK_META, DOCKABLE_IDS, type DockableId } from "../../lib/dockCatalog";
+import {
+  ALWAYS_SLOTTED,
+  DOCK_META,
+  isMainDock,
+  type DockableId,
+} from "../../lib/dockCatalog";
 import JarvisLogo from "../Brand/JarvisLogo";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<DockableId, ReactNode> = {
-  chat: (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <path d="M5 6h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H10l-4 3v-3H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" strokeLinejoin="round" />
-    </svg>
-  ),
-  health: (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 8v4l2.5 1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  settings: (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" strokeLinecap="round" />
-    </svg>
-  ),
+  chat: <MessageSquare className="size-5" strokeWidth={1.75} />,
+  health: <Activity className="size-5" strokeWidth={1.75} />,
+  settings: <Settings2 className="size-5" strokeWidth={1.75} />,
+  media: <ImageIcon className="size-5" strokeWidth={1.75} />,
+  code: <LayoutPanelLeft className="size-5" strokeWidth={1.75} />,
+  terminal: <SquareTerminal className="size-5" strokeWidth={1.75} />,
+  files: <FolderOpen className="size-5" strokeWidth={1.75} />,
+  plan: <ListTodo className="size-5" strokeWidth={1.75} />,
+  model3d: <Box className="size-5" strokeWidth={1.75} />,
 };
 
 export default function IconDock() {
   const docked = useStore((s) => s.dockedPanels);
+  const known = useStore((s) => s.knownPanels);
   const undockPanel = useStore((s) => s.undockPanel);
   const dockHot = useStore((s) => s.dockHot);
-  const backgroundMode = useStore((s) => s.backgroundMode);
-  const visible = DOCKABLE_IDS.filter((id) => {
-    if (!docked.includes(id)) return false;
-    // Chat lives in the full stage — keep it out of the dock strip.
-    if (backgroundMode === "chat" && id === "chat") return false;
-    return true;
-  });
+
+  const slotted = (() => {
+    const ids = new Set<string>([...ALWAYS_SLOTTED, ...known]);
+    // Stable order: main (sans settings) → workspace → settings last
+    const main = ALWAYS_SLOTTED.filter((id) => id !== "settings");
+    const workspace = [...ids].filter(
+      (id) => !ALWAYS_SLOTTED.includes(id) && id !== "settings",
+    ) as DockableId[];
+    return [...main, ...workspace, "settings"] as DockableId[];
+  })();
+
+  const topSlots = slotted.filter((id) => id !== "settings");
+  const settingsSlot = slotted.find((id) => id === "settings");
+
+  const renderSlot = (id: DockableId) => {
+    const meta = DOCK_META[id];
+    const inDock = docked.includes(id);
+    const empty = !inDock;
+
+    return (
+      <button
+        key={id}
+        type="button"
+        title={
+          empty
+            ? `${meta.title} is on the canvas — drag it here to dock`
+            : `Open ${meta.title}`
+        }
+        disabled={empty}
+        onClick={() => {
+          if (empty) return;
+          if (useStore.getState().dockHot) return;
+          if (Date.now() < useStore.getState().dockDropLockUntil) return;
+          undockPanel(id);
+        }}
+        className={cn(
+          "relative size-12 grid place-items-center rounded-xl transition-colors",
+          empty
+            ? "border border-dashed border-border/70 bg-transparent text-muted-foreground/35 cursor-default"
+            : "text-foreground hover:bg-muted",
+        )}
+      >
+        {empty ? (
+          <span className="size-5 rounded-md border border-dashed border-border/50 opacity-50" />
+        ) : (
+          ICONS[id]
+        )}
+        {!empty && isMainDock(id) && (
+          <span className="sr-only">Main tool</span>
+        )}
+      </button>
+    );
+  };
 
   return (
     <aside
@@ -53,32 +110,15 @@ export default function IconDock() {
         <JarvisLogo size={40} />
       </div>
 
-      <nav className="flex flex-col items-center gap-2 w-full px-2 overflow-hidden">
-        {visible.length === 0 ? (
-          <span className="text-[11px] text-muted-foreground px-1 text-center leading-tight mt-2">
-            Drop
-          </span>
-        ) : (
-          visible.map((id) => {
-            const meta = DOCK_META[id];
-            return (
-              <button
-                key={id}
-                type="button"
-                title={meta.title}
-                onClick={() => {
-                  if (useStore.getState().dockHot) return;
-                  if (Date.now() < useStore.getState().dockDropLockUntil) return;
-                  undockPanel(id);
-                }}
-                className="relative size-12 grid place-items-center rounded-lg text-foreground hover:bg-white/[0.12]"
-              >
-                {ICONS[id]}
-              </button>
-            );
-          })
-        )}
+      <nav className="flex flex-col items-center gap-2 w-full px-2 overflow-y-auto overflow-x-hidden flex-1 min-h-0">
+        {topSlots.map(renderSlot)}
       </nav>
+
+      {settingsSlot && (
+        <div className="mt-auto pt-2 border-t border-border w-full flex flex-col items-center px-2 pb-1">
+          {renderSlot(settingsSlot)}
+        </div>
+      )}
     </aside>
   );
 }

@@ -42,7 +42,7 @@ function cameraToPreview(nx, ny, videoW, videoH, viewW, viewH, mirrored = true) 
   };
 }
 
-function cameraToControl(nx, ny, cal = { x0: 0.12, y0: 0.08, x1: 0.88, y1: 0.92 }) {
+function cameraToControl(nx, ny, cal = { x0: 0.04, y0: 0.04, x1: 0.96, y1: 0.96 }) {
   const mx = mirrorCameraX(nx);
   const my = clamp01(ny);
   const w = Math.max(1e-6, cal.x1 - cal.x0);
@@ -249,52 +249,106 @@ describe("One Euro filter behavior", () => {
   });
 });
 
-describe("pinch lock vs drag semantics", () => {
-  it("short pinch is click; hold+move is drag; never both", () => {
-    let mode = "idle";
-    let didDrag = false;
-    let clicked = false;
-    const DRAG_ARM = 400;
-    const DRAG_MOVE = 28;
-    let start = 1000;
-    let lock = true;
-    let hold = 0;
-    let move = 0;
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
 
-    // Approach lock
-    mode = "locked";
-    hold = 50;
-    assert.equal(mode, "locked");
+function tip(lm, i) {
+  return { x: lm[i][0], y: lm[i][1] };
+}
 
-    // Short release → click
-    lock = false;
-    if (mode !== "idle" && !didDrag) {
-      clicked = true;
-      mode = "idle";
-    }
-    assert.equal(clicked, true);
-    assert.equal(didDrag, false);
+function handSize(lm) {
+  return Math.max(1e-4, dist(tip(lm, 0), tip(lm, 9)));
+}
 
-    // Reset for drag path
-    clicked = false;
-    mode = "locked";
-    start = 2000;
-    hold = 450;
-    move = 40;
-    if (hold >= DRAG_ARM && move >= DRAG_MOVE) {
-      mode = "dragging";
-      didDrag = true;
+function normalizedPinch(lm) {
+  return dist(tip(lm, 8), tip(lm, 4)) / handSize(lm);
+}
+
+function isFingerFolded(lm, tipIdx, mcpIdx) {
+  const t = tip(lm, tipIdx);
+  const m = tip(lm, mcpIdx);
+  const w = tip(lm, 0);
+  return dist(t, w) < dist(m, w);
+}
+
+function classifyHandPose(lm, pinchActivate = 0.28) {
+  if (!lm || lm.length < 21) return "open";
+  if (normalizedPinch(lm) <= pinchActivate) return "pinch";
+  const indexUp = !isFingerFolded(lm, 8, 5);
+  const midFold = isFingerFolded(lm, 12, 9);
+  const ringFold = isFingerFolded(lm, 16, 13);
+  const pinkyFold = isFingerFolded(lm, 20, 17);
+  if (!indexUp && midFold && ringFold && pinkyFold) return "fist";
+  if (indexUp && midFold && ringFold && pinkyFold) return "point";
+  return "open";
+}
+
+function makeHand({ indexUp, midUp, ringUp, pinkyUp, pinch }) {
+  const pts = Array.from({ length: 21 }, () => [0.5, 0.55, 0]);
+  pts[0] = [0.5, 0.85, 0];
+  pts[9] = [0.5, 0.6, 0];
+  const setFinger = (tipI, mcpI, up, x) => {
+    pts[mcpI] = [x, 0.6, 0];
+    pts[tipI] = up ? [x, 0.25, 0] : [x, 0.68, 0];
+  };
+  setFinger(8, 5, indexUp, 0.48);
+  setFinger(12, 9, midUp, 0.52);
+  setFinger(16, 13, ringUp, 0.56);
+  setFinger(20, 17, pinkyUp, 0.6);
+  pts[4] = pinch ? [pts[8][0] + 0.01, pts[8][1] + 0.01, 0] : [0.35, 0.55, 0];
+  return pts;
+}
+
+describe("barehands pose semantics", () => {
+  it("classifies point, fist, pinch, open", () => {
+    assert.equal(
+      classifyHandPose(makeHand({ indexUp: true, midUp: false, ringUp: false, pinkyUp: false, pinch: false })),
+      "point",
+    );
+    assert.equal(
+      classifyHandPose(makeHand({ indexUp: false, midUp: false, ringUp: false, pinkyUp: false, pinch: false })),
+      "fist",
+    );
+    assert.equal(
+      classifyHandPose(makeHand({ indexUp: true, midUp: false, ringUp: false, pinkyUp: false, pinch: true })),
+      "pinch",
+    );
+    assert.equal(
+      classifyHandPose(makeHand({ indexUp: true, midUp: true, ringUp: true, pinkyUp: true, pinch: false })),
+      "open",
+    );
+  });
+
+  it("point hold ≥1s fires one click; pinch scrolls; fist does not click", () => {
+    const POINT_MS = 1000;
+    let pointSince = null;
+    let clicked = 0;
+    let scrollTicks = 0;
+    let mode = "point";
+    let now = 1000;
+
+    pointSince = now;
+    now = 2100; // 1.1s hold
+    if (mode === "point" && now - pointSince >= POINT_MS) {
+      clicked += 1;
+      pointSince = null;
     }
-    lock = false;
-    if (mode !== "idle") {
-      if (didDrag) {
-        // mouse up only — no click
-      } else {
-        clicked = true;
-      }
-      mode = "idle";
+    assert.equal(clicked, 1);
+
+    mode = "pinch";
+    let anchor = 0.4;
+    const y = 0.45;
+    const dy = y - anchor;
+    if (Math.abs(dy) >= 0.014) {
+      scrollTicks += Math.round(dy / 0.014);
+      anchor = y;
     }
-    assert.equal(didDrag, true);
-    assert.equal(clicked, false);
+    assert.ok(scrollTicks > 0);
+    assert.equal(clicked, 1);
+
+    mode = "fist";
+    assert.equal(mode, "fist");
+    assert.equal(clicked, 1);
   });
 });

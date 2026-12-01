@@ -1,5 +1,5 @@
 /**
- * Large left-side voice chip — live transcript + audio bars while talking.
+ * Voice status chip — live transcript + audio bars while talking.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../../lib/store";
@@ -8,7 +8,12 @@ import JarvisLogo from "../Brand/JarvisLogo";
 
 const BARS = 12;
 
-export default function VoiceLiveChip() {
+export default function VoiceLiveChip({
+  embedded = false,
+}: {
+  /** Relative layout when nested; default is fixed beside the dock. */
+  embedded?: boolean;
+}) {
   const micEnabled = useStore((s) => s.micEnabled);
   const micStatus = useStore((s) => s.micStatus);
   const micMode = useStore((s) => s.micMode);
@@ -77,20 +82,22 @@ export default function VoiceLiveChip() {
   return (
     <aside
       className={cn(
-        "pointer-events-none absolute left-[84px] top-1/2 z-[25] w-[min(320px,34vw)] -translate-y-1/2",
-        "rounded-3xl border border-white/12 bg-[#141418]/92 p-4 shadow-[0_20px_60px_-24px_rgba(0,0,0,0.8)] backdrop-blur-lg",
+        "rounded-2xl border border-border bg-card/95 p-3.5 shadow-[var(--shadow-panel)] backdrop-blur-lg",
+        embedded
+          ? "relative w-full max-w-[300px]"
+          : "pointer-events-none absolute left-[84px] top-1/2 z-[25] w-[min(320px,34vw)] -translate-y-1/2",
       )}
       aria-live="polite"
     >
       <div className="flex items-center gap-3">
-        <div className="grid size-11 shrink-0 place-items-center overflow-hidden rounded-2xl bg-white/[0.06]">
-          <JarvisLogo size={36} />
+        <div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-xl bg-muted">
+          <JarvisLogo size={32} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-[#71767b]">
+          <div className="text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
             {headline}
           </div>
-          <div className="mt-2 flex h-7 items-end gap-[3px]">
+          <div className="mt-1.5 flex h-6 items-end gap-[3px]">
             {bars.map((h, i) => (
               <span
                 key={i}
@@ -99,7 +106,7 @@ export default function VoiceLiveChip() {
                   speaking ? "bg-sky-300" : "bg-emerald-300",
                 )}
                 style={{
-                  height: `${Math.max(4, Math.round(h * 26))}px`,
+                  height: `${Math.max(4, Math.round(h * 22))}px`,
                   opacity: 0.45 + h * 0.55,
                 }}
               />
@@ -107,7 +114,7 @@ export default function VoiceLiveChip() {
           </div>
         </div>
       </div>
-      <p className="mt-3 max-h-[40vh] overflow-y-auto text-[14px] leading-relaxed text-[#e7e9ea]">
+      <p className="mt-2.5 max-h-[28vh] overflow-y-auto text-[13px] leading-relaxed text-foreground/90">
         {body.length > 420 ? `${body.slice(0, 420).trim()}…` : body}
       </p>
     </aside>

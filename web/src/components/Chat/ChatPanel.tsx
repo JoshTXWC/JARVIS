@@ -1,16 +1,12 @@
 /**
- * Chat window — llama.cpp-style transcript:
- * reasoning + tool rails, per-message stats, copy/edit/regen/delete.
+ * Chat window — reasoning + tool rails, copy/edit/regen/delete.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
-  Clock,
   Copy,
-  Hash,
   Pencil,
   RefreshCw,
-  Timer,
   Trash2,
   X,
 } from "lucide-react";
@@ -21,17 +17,20 @@ import {
   Markdown,
   type TraceNode,
 } from "@/components/ui/ai-thinking-and-tool-calls";
-import Orb from "../Orb/Orb";
 import { cn } from "@/lib/utils";
 
 export default function ChatPanel({ embedded = false }: { embedded?: boolean }) {
   const chat = useStore((s) => s.chat);
   const tools = useStore((s) => s.tools);
   const orbState = useStore((s) => s.orbState);
+  const chatSearchQuery = useStore((s) => s.chatSearchQuery);
+  const media = useStore((s) => s.media);
+  const openWorkspace = useStore((s) => s.openWorkspace);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const autoScroll = useRef(true);
+  const q = chatSearchQuery.trim().toLowerCase();
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
@@ -65,6 +64,32 @@ export default function ChatPanel({ embedded = false }: { embedded?: boolean }) 
 
   const turns = useMemo(() => buildTurns(spoken, tools, orbState), [spoken, tools, orbState]);
 
+  const visibleTurns = useMemo(() => {
+    if (!q) return turns;
+    return turns.filter((turn) => {
+      if (turn.kind === "tools") {
+        return turn.nodes.some((n) =>
+          JSON.stringify(n).toLowerCase().includes(q),
+        );
+      }
+      return (turn.entry.text || "").toLowerCase().includes(q);
+    });
+  }, [turns, q]);
+
+  const recentImages = useMemo(() => {
+    const items: { url: string; title?: string; cardId: string }[] = [];
+    for (const card of [...media].reverse()) {
+      if (card.kind !== "image" && card.kind !== "images") continue;
+      for (const it of card.items) {
+        if (it.url || it.thumbnail) {
+          items.push({ url: it.thumbnail || it.url, title: it.title, cardId: card.id });
+        }
+        if (items.length >= 6) return items;
+      }
+    }
+    return items;
+  }, [media]);
+
   return (
     <div className={cn("flex flex-col h-full overflow-hidden bg-transparent", embedded && "min-h-0")}>
       <div ref={scrollRef} onScroll={handleScroll} className="flex-1 min-h-0 overflow-y-auto">
@@ -75,9 +100,14 @@ export default function ChatPanel({ embedded = false }: { embedded?: boolean }) 
             ref={contentRef}
             className="mx-auto w-full max-w-3xl min-w-0 px-4 pt-6 pb-8 flex flex-col gap-6 selection:bg-primary/20 antialiased [font-synthesis:none] sm:px-8"
           >
-            {turns.map((turn) => {
+            {q && visibleTurns.length === 0 && (
+              <p className="text-center text-sm text-muted-foreground py-8">
+                No messages match “{chatSearchQuery}”
+              </p>
+            )}
+            {visibleTurns.map((turn) => {
               if (turn.kind === "user") {
-                return <UserBubble key={turn.entry.id} entry={turn.entry} />;
+                return <UserBubble key={turn.entry.id} entry={turn.entry} highlight={q} />;
               }
               if (turn.kind === "tools") {
                 return (
@@ -88,8 +118,36 @@ export default function ChatPanel({ embedded = false }: { embedded?: boolean }) 
                   />
                 );
               }
-              return <AssistantBubble key={turn.entry.id} entry={turn.entry} />;
+              return <AssistantBubble key={turn.entry.id} entry={turn.entry} highlight={q} />;
             })}
+            {recentImages.length > 0 && !q && (
+              <div className="rounded-2xl border border-border bg-card/60 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+                    Recent media
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openWorkspace("media")}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    Open workspace
+                  </button>
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {recentImages.map((img, i) => (
+                    <button
+                      key={`${img.cardId}-${i}`}
+                      type="button"
+                      onClick={() => openWorkspace("media")}
+                      className="shrink-0 overflow-hidden rounded-xl border border-border"
+                    >
+                      <img src={img.url} alt={img.title || ""} className="h-16 w-16 object-cover" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div ref={bottomRef} />
           </div>
         )}
@@ -139,25 +197,16 @@ function buildTurns(spoken: ChatEntry[], tools: ToolCall[], orbState: string): T
     }
     nodes.push(...related.map(toolToNode));
 
-    // Real tool/reasoning traces only — streaming response uses the inline Orb.
-    if (nodes.length > 0 && !entry.streaming) {
+    // Show reasoning + tool traces above the reply (including while streaming).
+    if (nodes.length > 0) {
       turns.push({
         kind: "tools",
         key: `tools-${entry.id}`,
         nodes,
-        live: related.some((t) => t.status === "running" || t.status === "proposed"),
+        live:
+          !!entry.streaming ||
+          related.some((t) => t.status === "running" || t.status === "proposed"),
       });
-    } else if (nodes.length > 0 && entry.streaming) {
-      // Keep live tool cards while streaming, but never synthetic "thinking" copy.
-      const toolNodes = nodes.filter((n) => n.type !== "reasoning");
-      if (toolNodes.length > 0) {
-        turns.push({
-          kind: "tools",
-          key: `tools-${entry.id}`,
-          nodes: toolNodes,
-          live: true,
-        });
-      }
     }
 
     turns.push({ kind: "assistant", entry });
@@ -185,7 +234,6 @@ function buildTurns(spoken: ChatEntry[], tools: ToolCall[], orbState: string): T
     spoken.length > 0 &&
     spoken[spoken.length - 1]?.role === "user"
   ) {
-    // Pending reply: Orb sits where the assistant message will land.
     turns.push({
       kind: "assistant",
       entry: {
@@ -299,58 +347,18 @@ function isSystemNoise(text: string): boolean {
   return false;
 }
 
-function formatTs(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
-}
-
-function formatDuration(ms?: number): string {
-  if (ms == null || ms <= 0) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(ms >= 10_000 ? 1 : 2)}s`;
-}
-
-function MessageStats({ entry }: { entry: ChatEntry }) {
-  const u = entry.usage;
-  const tokenTotal =
-    u?.prompt_tokens != null || u?.completion_tokens != null
-      ? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0)
-      : u?.total_tokens;
-  const tokenDetail =
-    u?.prompt_tokens != null || u?.completion_tokens != null
-      ? `${u.prompt_tokens ?? 0}↑ ${u.completion_tokens ?? 0}↓`
-      : null;
-  const duration = formatDuration(u?.duration_ms);
-  const time = formatTs(entry.ts);
-  if (!entry.model && !time && tokenTotal == null && !duration) return null;
-
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground/80 tabular-nums">
-      {entry.model && <span className="truncate max-w-[140px]">{entry.model}</span>}
-      {time && (
-        <span className="inline-flex items-center gap-1">
-          <Clock className="size-3 opacity-70" aria-hidden />
-          {time}
-        </span>
-      )}
-      {tokenTotal != null && tokenTotal > 0 && (
-        <span className="inline-flex items-center gap-1" title={tokenDetail || undefined}>
-          <Hash className="size-3 opacity-70" aria-hidden />
-          {tokenTotal.toLocaleString()}
-          {tokenDetail && <span className="opacity-60">({tokenDetail})</span>}
-        </span>
-      )}
-      {duration && (
-        <span className="inline-flex items-center gap-1">
-          <Timer className="size-3 opacity-70" aria-hidden />
-          {duration}
-        </span>
-      )}
-    </div>
+/** Hide raw tool-call JSON dumps that leaked into assistant text. */
+function sanitizeAssistantText(text: string): string {
+  if (!text) return "";
+  let out = text;
+  // Strip <tool_call>...</tool_call>
+  out = out.replace(/<tool_call>\s*\{[\s\S]*?\}\s*<\/tool_call>/gi, "");
+  // Strip bare {"name":"...","parameters"|"args":{...}} objects
+  out = out.replace(
+    /\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"(?:parameters|args|arguments)"\s*:\s*\{[\s\S]*?\}\s*\}/g,
+    "",
   );
+  return out.trim();
 }
 
 function MessageActions({
@@ -448,7 +456,7 @@ function ActionBtn({
       title={label}
       aria-label={label}
       onClick={onClick}
-      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-white/[0.06] hover:text-foreground outline-none"
+      className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground outline-none"
     >
       {children}
     </button>
@@ -460,13 +468,34 @@ function EmptyState() {
     <div className="h-full flex flex-col items-center justify-center px-6 text-center">
       <p className="text-base font-semibold text-foreground">Start a conversation</p>
       <p className="mt-1 text-sm text-muted-foreground max-w-xs">
-        Use the prompt below the orb. Replies show up here with tokens, timing, and tools.
+        Speak with “Hey JARVIS” or type below. Replies, tools, and media open as windows around the orb.
       </p>
     </div>
   );
 }
 
-function UserBubble({ entry }: { entry: ChatEntry }) {
+function highlightText(text: string, q: string): ReactNode {
+  if (!q) return text;
+  const lower = text.toLowerCase();
+  const parts: ReactNode[] = [];
+  let i = 0;
+  let idx = lower.indexOf(q, i);
+  let key = 0;
+  while (idx >= 0) {
+    if (idx > i) parts.push(text.slice(i, idx));
+    parts.push(
+      <mark key={key++} className="chat-highlight">
+        {text.slice(idx, idx + q.length)}
+      </mark>,
+    );
+    i = idx + q.length;
+    idx = lower.indexOf(q, i);
+  }
+  if (i < text.length) parts.push(text.slice(i));
+  return parts;
+}
+
+function UserBubble({ entry, highlight = "" }: { entry: ChatEntry; highlight?: string }) {
   const { text, attachments } = entry;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(text);
@@ -500,7 +529,7 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
                   setDraft(text);
                   setEditing(false);
                 }}
-                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-white/[0.06]"
+                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
                 aria-label="Cancel edit"
               >
                 <X className="size-3.5" />
@@ -516,35 +545,59 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
             </div>
           </div>
         ) : (
-          text && <p className="whitespace-pre-wrap break-words">{text}</p>
+          text && (
+            <p className="whitespace-pre-wrap break-words select-text">
+              {highlightText(text, highlight)}
+            </p>
+          )
         )}
       </div>
       {!editing && (
-        <>
-          <MessageStats entry={entry} />
-          <MessageActions entry={entry} align="right" onEdit={() => setEditing(true)} />
-        </>
+        <MessageActions entry={entry} align="right" onEdit={() => setEditing(true)} />
       )}
     </div>
   );
 }
 
-function AssistantBubble({ entry }: { entry: ChatEntry }) {
-  const { text, streaming } = entry;
-  if (streaming) {
+function AssistantBubble({ entry, highlight = "" }: { entry: ChatEntry; highlight?: string }) {
+  const text = sanitizeAssistantText(entry.text || "");
+  const streaming = entry.streaming;
+
+  if (streaming && !text) {
     return (
-      <div className="group flex min-w-0 items-start" aria-busy="true" aria-label="Responding">
-        <Orb variant="inline" className="!h-20 !w-20" enableVoiceControl />
+      <div
+        className="group flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground"
+        aria-busy="true"
+        aria-label="Responding"
+      >
+        <span className="inline-flex gap-1">
+          <span className="size-1.5 rounded-full bg-muted-foreground/70 animate-pulse" />
+          <span className="size-1.5 rounded-full bg-muted-foreground/70 animate-pulse [animation-delay:120ms]" />
+          <span className="size-1.5 rounded-full bg-muted-foreground/70 animate-pulse [animation-delay:240ms]" />
+        </span>
+        Thinking…
       </div>
     );
   }
+
+  if (!text && !streaming) return null;
+
   return (
     <div className="group flex flex-col gap-1 min-w-0">
-      <div className="font-sans text-[14px] leading-[22px] text-foreground/90 select-text text-pretty">
-        <Markdown text={text || ""} />
+      <div
+        className="font-sans text-[14px] leading-[22px] text-foreground/90 select-text text-pretty"
+        aria-busy={streaming || undefined}
+      >
+        {highlight ? (
+          <p className="whitespace-pre-wrap break-words">{highlightText(text, highlight)}</p>
+        ) : (
+          <Markdown text={text} />
+        )}
+        {streaming && (
+          <span className="ml-0.5 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-foreground/50 align-middle" />
+        )}
       </div>
-      <MessageStats entry={entry} />
-      <MessageActions entry={entry} align="left" />
+      {!streaming && <MessageActions entry={entry} align="left" />}
     </div>
   );
 }

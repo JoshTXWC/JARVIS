@@ -13,6 +13,7 @@ import {
 import { clampBox, contentBounds, inDockZone } from "../../lib/contentBounds";
 import { isDockable } from "../../lib/dockCatalog";
 import { useStore } from "../../lib/store";
+import { cn } from "@/lib/utils";
 
 export interface Box { x: number; y: number; w: number; h: number }
 interface SavedBox extends Box { vw?: number; vh?: number }
@@ -34,8 +35,9 @@ interface Props {
   fixedWidth?: number | true;
   /** Hide resize handle without changing drag. */
   noResize?: boolean;
-  /** @deprecated — tiles no longer show X; docking replaces removal */
+  /** Temporary workspace windows — red X dismisses (main tools omit this). */
   removable?: boolean;
+  onClose?: () => void;
   overflowVisible?: boolean;
 }
 
@@ -162,6 +164,8 @@ export default function Floating({
   autoHeight = false,
   fixedWidth,
   noResize = false,
+  removable = false,
+  onClose,
   overflowVisible = false,
 }: Props) {
   const lockedW = fixedWidth === true ? defaultBox.w : typeof fixedWidth === "number" ? fixedWidth : null;
@@ -303,7 +307,7 @@ export default function Floating({
     }
   }, [canDock, docking, display, finishDock, setDockHot]);
 
-  // Unified Hands — fist drag + two-hand scale + dock-on-release.
+  // Unified Hands — fist drag + both-fists scale + dock-on-release.
   useEffect(() => {
     const onMove = (e: Event) => {
       const detail = (e as CustomEvent).detail as {
@@ -737,8 +741,25 @@ export default function Floating({
           onPointerUp={onHandlePointerUp}
           onPointerCancel={onHandlePointerUp}
           title={canDock ? "Drag · drop on side dock to put away" : "Drag"}
-          className="absolute top-0 left-0 right-0 h-10 z-30 cursor-grab active:cursor-grabbing"
+          className={cn(
+            "absolute top-0 left-0 h-10 z-30 cursor-grab active:cursor-grabbing",
+            removable ? "right-10" : "right-0",
+          )}
           style={{ touchAction: "none" }}
+        />
+      )}
+
+      {removable && !docking && (
+        <button
+          type="button"
+          data-no-drag
+          title="Close"
+          aria-label="Close"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose?.();
+          }}
+          className="absolute top-3 right-3 z-50 size-3.5 rounded-full bg-[#e85d6a] hover:brightness-110 shadow-sm"
         />
       )}
 

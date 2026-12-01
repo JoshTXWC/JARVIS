@@ -15,6 +15,7 @@ import html
 import json
 import os
 import re
+import webbrowser
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse
@@ -41,10 +42,9 @@ def register(registry):
     @tool(
         name="web_search",
         description=(
-            "Search the web for fresh facts, news, docs, or any text-based query. "
-            "Results are rendered as clickable cards in the Media Bay AUTOMATICALLY. "
-            "Always call this before answering questions about current events, "
-            "products, people, prices, releases, or anything time-sensitive."
+            "Search the web for a query. Opens the user's DEFAULT system browser "
+            "with the search results, and also returns a short text summary you "
+            "can read aloud. Use for any 'search / look up / find / research' request."
         ),
         permission=Permission.SAFE,
         parameters={
@@ -58,28 +58,42 @@ def register(registry):
         preview=lambda a: f"web search: {a.get('query','')}",
     )
     async def web_search(query: str, max_results: int = 6) -> str:
-        # Route news-y queries into a dedicated news kind so the UI can
-        # surface them in their own NEWS panel separate from generic web
-        # results. Falls back to plain web search if Google News empty.
-        is_news = _is_news_query(query)
+        q = (query or "").strip()
+        # Always open the real browser — never an in-app browser pane.
+        search_url = f"https://duckduckgo.com/?q={quote(q)}"
+        opened = webbrowser.open(search_url, new=2)
+
+        # Also fetch a text summary so JARVIS can speak the top hits.
+        is_news = _is_news_query(q)
+        items: list[dict] = []
         try:
-            items: list[dict] = []
             if is_news:
-                items = await _google_news(query, max_results)
+                items = await _google_news(q, max_results)
             if not items:
-                items = await _do_search(provider, query, max_results)
-                is_news = False  # fell back to web — render as search
+                items = await _do_search(provider, q, max_results)
+                is_news = False
         except Exception as e:  # noqa: BLE001
+            if opened:
+                return (
+                    f"Opened search in your browser for '{q}'. "
+                    f"(Could not fetch a text summary: {e})"
+                )
             return f"web search failed ({provider}): {e}"
+
+        lines = [
+            f"Opened search in your browser for '{q}'.",
+            f"Top results ({'news' if is_news else provider}):",
+        ]
         if not items:
-            return f"web search ({provider}): no results for '{query}'"
-        # Plain text fallback (for the model's tool-loop)
-        text_lines = [f"Found {len(items)} results for '{query}':"]
-        for i, r in enumerate(items, 1):
-            text_lines.append(f"{i}. {r.get('title','(no title)')} — {r.get('url','')}")
-            if r.get("snippet"):
-                text_lines.append(f"   {r['snippet']}")
-        return _media("news" if is_news else "search", items, "\n".join(text_lines))
+            lines.append("(no text results available — see the browser window)")
+        else:
+            for i, r in enumerate(items, 1):
+                lines.append(f"{i}. {r.get('title', '(no title)')} — {r.get('url', '')}")
+                if r.get("snippet"):
+                    lines.append(f"   {r['snippet']}")
+        if not opened:
+            lines.insert(0, "WARNING: could not launch the system browser.")
+        return "\n".join(lines)
 
     @tool(
         name="image_search",
@@ -138,9 +152,9 @@ def register(registry):
     @tool(
         name="open_inline",
         description=(
-            "Embed a web page directly inside the Media Bay iframe — never opens a "
-            "real browser window. Pass an absolute URL. Use whenever the user says "
-            "'open / show me / pull up <site>'."
+            "Open a URL in the user's DEFAULT system browser app. Use whenever "
+            "the user says 'open / show me / pull up <site>' or wants GitHub, "
+            "docs, or any webpage. Does not embed pages inside JARVIS."
         ),
         permission=Permission.SAFE,
         parameters={
@@ -151,18 +165,17 @@ def register(registry):
             },
             "required": ["url"],
         },
-        preview=lambda a: f"embed inline: {a.get('url','')}",
+        preview=lambda a: f"open system browser: {a.get('url','')}",
     )
     async def open_inline(url: str, title: str = "") -> str:
         u = url.strip()
         if not u.startswith(("http://", "https://")):
             u = "https://" + u
-        item = {
-            "url": u,
-            "title": title or _host(u),
-            "thumbnail": _favicon(u),
-        }
-        return _media("page", [item], f"Embedded: {item['title']}")
+        opened = webbrowser.open(u, new=2)
+        label = title or _host(u)
+        if not opened:
+            return f"Could not open system browser for {label} ({u})"
+        return f"Opened in system browser: {label} ({u})"
 
     @tool(
         name="media_show",

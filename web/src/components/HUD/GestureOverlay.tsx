@@ -2,7 +2,9 @@
  * Unified Hands — single MediaPipe tracker.
  * Webcam = darkened full-bleed background under the HUD.
  * One circle per hand + landmark nodes.
- * Pinch=click · fist=drag · two hands=scale.
+ *
+ * Right index tip = cursor · point-hold 1s = click (loading ring)
+ * Fist = drag · both fists = resize · pinch + move = scroll
  *
  * Coordinate spaces are separated:
  *   camera → preview (HUD skeleton) via cameraToPreview
@@ -26,10 +28,18 @@ import {
 } from "../../lib/hands/handsPipeline";
 import { OneEuroFilter2D } from "../../lib/hands/oneEuro";
 import {
-  normalizedPinch,
   PrecisionController,
   type ScreenRect,
 } from "../../lib/hands/precisionControl";
+import {
+  classifyHandPose,
+  clickAtPoint,
+  dist,
+  indexPointer,
+  scrollAtPoint,
+  type HandPose,
+  type Pt,
+} from "../../lib/hands/poses";
 import {
   loadTrackingSettings,
   type TrackingQualitySettings,
@@ -40,6 +50,9 @@ import { useStore } from "../../lib/store";
 const HIDDEN_DETECT_MS = 33;
 const STATUS_MS = 500;
 const DIAG_EMIT_MS = 250;
+const POINT_ARM_FRAMES = 3;
+const SCROLL_PX_PER_NORM = 920;
+const SCROLL_DEADZONE = 0.004;
 
 const CONNECTIONS: Array<[number, number]> = [
   [0, 1], [1, 2], [2, 3], [3, 4],
@@ -49,38 +62,6 @@ const CONNECTIONS: Array<[number, number]> = [
   [0, 17], [17, 18], [18, 19], [19, 20],
   [5, 9], [9, 13], [13, 17],
 ];
-
-type Pt = { x: number; y: number };
-
-function dist(a: Pt, b: Pt): number {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-function isFingerFolded(
-  landmarks: Array<{ x: number; y: number; z: number }>,
-  tipIdx: number,
-  mcpIdx: number,
-): boolean {
-  const tip = landmarks[tipIdx];
-  const mcp = landmarks[mcpIdx];
-  const wrist = landmarks[0];
-  return dist(tip, wrist) < dist(mcp, wrist);
-}
-
-function handLabel(
-  landmarks: Array<{ x: number; y: number; z: number }>,
-  pinchActivate = 0.28,
-): "pinch" | "fist" | "open" {
-  if (landmarks.length >= 21 && normalizedPinch(landmarks) <= pinchActivate) {
-    return "pinch";
-  }
-  const fist =
-    isFingerFolded(landmarks, 8, 5) &&
-    isFingerFolded(landmarks, 12, 9) &&
-    isFingerFolded(landmarks, 16, 13) &&
-    isFingerFolded(landmarks, 20, 17);
-  return fist ? "fist" : "open";
-}
 
 function drawHandNodes(
   ctx: CanvasRenderingContext2D,
@@ -132,17 +113,15 @@ export default function GestureOverlay() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const cloudRef = useRef<HTMLCanvasElement>(null);
   const circleRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
+  const holdRingRef = useRef<HTMLDivElement | null>(null);
   const landmarkerRef = useRef<any>(null);
   const schedulerRef = useRef<FrameScheduler | null>(null);
   const processFrameRef = useRef<((now: number) => void) | null>(null);
   const hiddenTimerRef = useRef(0);
   const lastStatusRef = useRef(0);
   const lastDiagRef = useRef(0);
-  const lastPinchRef = useRef([false, false]);
   const dragIdRef = useRef<string | null>(null);
   const lastCursorRef = useRef<Pt>({ x: 0, y: 0 });
-  /** Last open index-tip per hand — HUD cursor freezes here during pinch. */
-  const openTipRef = useRef<[Pt | null, Pt | null]>([null, null]);
   const vizFiltersRef = useRef<[OneEuroFilter2D, OneEuroFilter2D]>([
     new OneEuroFilter2D(),
     new OneEuroFilter2D(),
@@ -159,6 +138,15 @@ export default function GestureOverlay() {
   const desktopOverlayEnabledRef = useRef(desktopOverlayEnabled);
   const desktopModeRef = useRef(desktopControlMode);
   const desktopPausedRef = useRef(desktopPaused);
+
+  const pointSinceRef = useRef<number | null>(null);
+  const pointFramesRef = useRef(0);
+  const pointClickedRef = useRef(false);
+  const lastPointClickRef = useRef(0);
+  const scrollAnchorYRef = useRef<number | null>(null);
+  const scrollCursorRef = useRef<Pt | null>(null);
+  const holdProgressRef = useRef(0);
+
   desktopControlEnabledRef.current = desktopControlEnabled;
   desktopOverlayEnabledRef.current = desktopOverlayEnabled;
   desktopModeRef.current = desktopControlMode;
@@ -197,6 +185,46 @@ export default function GestureOverlay() {
       vizFiltersRef.current[1].setParams(detail.vizFilter);
     };
     window.addEventListener("jarvis:tracking-settings", onTrackingSettings);
+
+    const clearPointHold = () => {
+      pointSinceRef.current = null;
+      pointFramesRef.current = 0;
+      pointClickedRef.current = false;
+      holdProgressRef.current = 0;
+    };
+
+    const paintCircle = (
+      idx: number,
+      pos: Pt | null,
+      mode: HandPose | null,
+      hold = 0,
+    ) => {
+      const el = circleRefs.current[idx];
+      if (!el) return;
+      if (!pos || !mode) {
+        el.style.opacity = "0";
+        if (idx === 0) paintHoldRing(null, 0);
+        return;
+      }
+      el.style.opacity = "1";
+      const scale =
+        mode === "pinch" ? 1.15 : mode === "point" && hold > 0 ? 1.08 : 1;
+      el.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%) scale(${scale})`;
+      el.dataset.mode = mode;
+      if (idx === 0) paintHoldRing(pos, hold);
+    };
+
+    const paintHoldRing = (pos: Pt | null, hold: number) => {
+      const ring = holdRingRef.current;
+      if (!ring) return;
+      if (!pos || hold <= 0.02) {
+        ring.style.opacity = "0";
+        return;
+      }
+      ring.style.opacity = "1";
+      ring.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%)`;
+      ring.style.setProperty("--hold", String(Math.min(1, Math.max(0, hold))));
+    };
 
     const boot = async () => {
       try {
@@ -239,7 +267,11 @@ export default function GestureOverlay() {
           cameraLabel: track?.label || "camera",
         });
 
-        setGestureStatus("hands · tip cursor · pinch lock · hold-drag · fist=window");
+        setGestureStatus(
+          desktopInjectRef.current
+            ? "desktop · index cursor · point 1s=click · fist=drag · pinch=scroll"
+            : "hands · index cursor · point 1s=click · fist=drag · pinch=scroll",
+        );
 
         const processFrame = (now: number) => {
           const videoEl = videoRef.current;
@@ -316,52 +348,34 @@ export default function GestureOverlay() {
             }
           }
 
-          const primary: {
-            mode: "pinch" | "fist" | "open";
-            tip: Pt;
-          }[] = [];
           const tracking = trackingRef.current;
+          const primary: { mode: HandPose; tip: Pt }[] = [];
 
           for (let i = 0; i < Math.min(2, orderedHands.length); i++) {
             const landmarks = orderedHands[i];
-            const mode = handLabel(landmarks, tracking.pinchActivate);
+            const mode = classifyHandPose(landmarks, tracking.pinchActivate);
+            const ptr = indexPointer(landmarks);
             const raw = cameraToPreview(
-              landmarks[8].x,
-              landmarks[8].y,
+              ptr.x,
+              ptr.y,
               videoW,
               videoH,
               sw,
               sh,
               true,
             );
-            // Separate viz filter — does not drive desktop cursor.
-            const liveTip = vizFiltersRef.current[i].filter(raw.x, raw.y, now);
-            const pinchNorm =
-              landmarks.length >= 21 ? normalizedPinch(landmarks) : 1;
-            const closing = pinchNorm <= tracking.pinchApproach;
-
-            // Cursor stays on index tip while open; freeze at that tip for pinch/click.
-            let tip = liveTip;
-            if (mode === "fist") {
-              openTipRef.current[i] = { x: liveTip.x, y: liveTip.y };
-              tip = liveTip;
-            } else if (closing || mode === "pinch") {
-              tip = openTipRef.current[i] ?? liveTip;
-              if (!openTipRef.current[i]) {
-                openTipRef.current[i] = { x: tip.x, y: tip.y };
-              }
-            } else {
-              openTipRef.current[i] = { x: liveTip.x, y: liveTip.y };
-              tip = liveTip;
-            }
-
-            primary.push({ mode, tip });
-            paintCircle(i, tip, mode);
+            const tipPos = vizFiltersRef.current[i].filter(raw.x, raw.y, now);
+            primary.push({ mode, tip: tipPos });
+            paintCircle(
+              i,
+              tipPos,
+              mode,
+              i === 0 ? holdProgressRef.current : 0,
+            );
           }
           for (let i = orderedHands.length; i < 2; i++) {
             vizFiltersRef.current[i].reset();
-            openTipRef.current[i] = null;
-            paintCircle(i, null, null);
+            paintCircle(i, null, null, 0);
           }
 
           const controlArmed =
@@ -390,7 +404,11 @@ export default function GestureOverlay() {
             controlPose = pose;
             controlCursor = viz;
             cursorForDiag = cursor ?? undefined;
+            if (viz?.hold != null) holdProgressRef.current = viz.hold;
             setDesktopGesture(pose);
+            if (primary[0] && viz) {
+              paintCircle(0, primary[0].tip, primary[0].mode, viz.hold || 0);
+            }
           } else if (primary[0]) {
             setDesktopGesture(primary[0].mode);
           } else {
@@ -425,11 +443,12 @@ export default function GestureOverlay() {
             dominantIndex: 0,
             qualities,
           };
+          // When Electron inject is armed, it owns OS input — do not also
+          // drive the Python PrecisionEngine (double mouse moves / fights).
           publishHandsFrame(framePayload, {
             overlay: true,
-            inject: desktopControlEnabledRef.current,
+            inject: desktopControlEnabledRef.current && !desktopInjectRef.current,
           });
-          // Local event for calibration wizard (camera-space landmarks).
           window.dispatchEvent(
             new CustomEvent("jarvis:hands-frame-local", { detail: framePayload }),
           );
@@ -444,6 +463,8 @@ export default function GestureOverlay() {
                   pinch: primary[0].mode === "pinch",
                   pinch2: primary[1]?.mode === "pinch",
                   fist: primary[0].mode === "fist",
+                  point: primary[0].mode === "point",
+                  hold: holdProgressRef.current,
                   hands: primary.length,
                   x2: primary[1]?.tip.x,
                   y2: primary[1]?.tip.y,
@@ -451,10 +472,20 @@ export default function GestureOverlay() {
               }),
             );
           } else {
+            holdProgressRef.current = 0;
+            paintHoldRing(null, 0);
             window.dispatchEvent(
               new CustomEvent("jarvis:hands-pointer", {
                 detail: {
-                  x: -1, y: -1, mode: null, pinch: false, pinch2: false, fist: false, hands: 0,
+                  x: -1,
+                  y: -1,
+                  mode: null,
+                  pinch: false,
+                  pinch2: false,
+                  fist: false,
+                  point: false,
+                  hold: 0,
+                  hands: 0,
                 },
               }),
             );
@@ -462,7 +493,9 @@ export default function GestureOverlay() {
 
           // —— HUD-only DOM gestures when not injecting OS input ——
           if (desktopInjectRef.current) {
-            lastPinchRef.current[0] = primary[0]?.mode === "pinch";
+            clearPointHold();
+            scrollAnchorYRef.current = null;
+            scrollCursorRef.current = null;
             if (dragIdRef.current) {
               window.dispatchEvent(
                 new CustomEvent("jarvis:gesture-release", {
@@ -480,99 +513,23 @@ export default function GestureOverlay() {
               scaleIdRef.current = null;
             }
           } else if (primary[0]) {
-            const { tip, mode } = primary[0];
-            const pinchNow = mode === "pinch";
-            if (pinchNow && !lastPinchRef.current[0] && !dragIdRef.current) {
-              const st = useStore.getState();
-              const dockLocked =
-                st.dockHot || Date.now() < st.dockDropLockUntil;
-              const el = document.elementFromPoint(tip.x, tip.y) as HTMLElement | null;
-              const overDock = !!el?.closest("#jarvis-icon-dock");
-              if (!(dockLocked && overDock)) {
-                const clickable = el?.closest(
-                  "button, a, input, [role='button'], [data-floating-id], [data-reticle]",
-                ) as HTMLElement | null;
-                if (!(overDock && dockLocked) && clickable && typeof clickable.click === "function") {
-                  if (!(clickable.closest("#jarvis-icon-dock") && dockLocked)) {
-                    clickable.click();
-                  }
-                } else if (el && typeof (el as any).click === "function" && !overDock) {
-                  (el as any).click();
-                }
-                window.dispatchEvent(
-                  new CustomEvent("jarvis:hands-click", {
-                    detail: { x: tip.x, y: tip.y },
-                  }),
-                );
-              }
-            }
-            lastPinchRef.current[0] = pinchNow;
+            const { tip: tipPos, mode } = primary[0];
+            const bothFists =
+              primary.length >= 2 &&
+              primary[0].mode === "fist" &&
+              primary[1].mode === "fist";
 
-            if (mode === "fist" && primary.length < 2) {
-              if (!dragIdRef.current) {
-                const hit = document
-                  .elementFromPoint(tip.x, tip.y)
-                  ?.closest("[data-floating-id]") as HTMLElement | null;
-                const id = hit?.getAttribute("data-floating-id");
-                if (id) {
-                  dragIdRef.current = id;
-                  lastCursorRef.current = tip;
-                  window.dispatchEvent(
-                    new CustomEvent("jarvis:gesture-grab", { detail: { id } }),
-                  );
-                }
-              } else {
-                const dx = tip.x - lastCursorRef.current.x;
-                const dy = tip.y - lastCursorRef.current.y;
-                if (Math.abs(dx) > 0.15 || Math.abs(dy) > 0.15) {
-                  window.dispatchEvent(
-                    new CustomEvent("jarvis:gesture-move", {
-                      detail: {
-                        id: dragIdRef.current,
-                        dx,
-                        dy,
-                        x: tip.x,
-                        y: tip.y,
-                      },
-                    }),
-                  );
-                  lastCursorRef.current = tip;
-                }
-              }
-            } else if (dragIdRef.current && primary.length < 2) {
-              window.dispatchEvent(
-                new CustomEvent("jarvis:gesture-release", {
-                  detail: {
-                    id: dragIdRef.current,
-                    x: tip.x,
-                    y: tip.y,
-                  },
-                }),
-              );
-              dragIdRef.current = null;
-            }
-          } else {
-            lastPinchRef.current[0] = false;
-            vizFiltersRef.current[0].reset();
-            if (dragIdRef.current) {
-              window.dispatchEvent(
-                new CustomEvent("jarvis:gesture-release", {
-                  detail: { id: dragIdRef.current, x: -1, y: -1 },
-                }),
-              );
-              dragIdRef.current = null;
-            }
-          }
-
-          if (!desktopInjectRef.current) {
-            if (primary.length >= 2) {
+            // Dual-fist resize takes priority over single-fist drag.
+            if (bothFists) {
+              clearPointHold();
+              scrollAnchorYRef.current = null;
               if (dragIdRef.current) {
                 window.dispatchEvent(
                   new CustomEvent("jarvis:gesture-release", {
                     detail: {
                       id: dragIdRef.current,
-                      x: primary[0].tip.x,
-                      y: primary[0].tip.y,
+                      x: tipPos.x,
+                      y: tipPos.y,
                     },
                   }),
                 );
@@ -610,7 +567,164 @@ export default function GestureOverlay() {
                   }),
                 );
               }
-            } else if (scaleIdRef.current) {
+            } else {
+              if (scaleIdRef.current) {
+                window.dispatchEvent(
+                  new CustomEvent("jarvis:gesture-release", {
+                    detail: { id: scaleIdRef.current },
+                  }),
+                );
+                scaleIdRef.current = null;
+                scaleBaseDistRef.current = 0;
+                scaleBaseBoxRef.current = null;
+              }
+
+              // —— Pinch + vertical move = scroll ——
+              if (mode === "pinch") {
+                clearPointHold();
+                if (dragIdRef.current) {
+                  window.dispatchEvent(
+                    new CustomEvent("jarvis:gesture-release", {
+                      detail: {
+                        id: dragIdRef.current,
+                        x: tipPos.x,
+                        y: tipPos.y,
+                      },
+                    }),
+                  );
+                  dragIdRef.current = null;
+                }
+                const lm0 = orderedHands[0];
+                const ny = lm0?.[8]?.y ?? tipPos.y / sh;
+                if (scrollAnchorYRef.current == null) {
+                  scrollAnchorYRef.current = ny;
+                  scrollCursorRef.current = { ...tipPos };
+                } else {
+                  const dNorm = ny - scrollAnchorYRef.current;
+                  if (Math.abs(dNorm) >= SCROLL_DEADZONE) {
+                    const dyPx = dNorm * SCROLL_PX_PER_NORM;
+                    const aim = scrollCursorRef.current ?? tipPos;
+                    scrollAtPoint(aim.x, aim.y, dyPx);
+                    scrollAnchorYRef.current = ny;
+                  }
+                }
+                holdProgressRef.current = 0;
+                paintCircle(0, tipPos, mode, 0);
+              } else {
+                scrollAnchorYRef.current = null;
+                scrollCursorRef.current = null;
+
+                // —— Fist drag (second hand may be open/point; both-fists handled above) ——
+                if (mode === "fist") {
+                  clearPointHold();
+                  if (!dragIdRef.current) {
+                    const hit = document
+                      .elementFromPoint(tipPos.x, tipPos.y)
+                      ?.closest("[data-floating-id]") as HTMLElement | null;
+                    const id = hit?.getAttribute("data-floating-id");
+                    if (id) {
+                      dragIdRef.current = id;
+                      lastCursorRef.current = tipPos;
+                      window.dispatchEvent(
+                        new CustomEvent("jarvis:gesture-grab", {
+                          detail: { id },
+                        }),
+                      );
+                    }
+                  } else {
+                    const dx = tipPos.x - lastCursorRef.current.x;
+                    const dy = tipPos.y - lastCursorRef.current.y;
+                    if (Math.abs(dx) > 0.15 || Math.abs(dy) > 0.15) {
+                      window.dispatchEvent(
+                        new CustomEvent("jarvis:gesture-move", {
+                          detail: {
+                            id: dragIdRef.current,
+                            dx,
+                            dy,
+                            x: tipPos.x,
+                            y: tipPos.y,
+                          },
+                        }),
+                      );
+                      lastCursorRef.current = tipPos;
+                    }
+                  }
+                  holdProgressRef.current = 0;
+                  paintCircle(0, tipPos, mode, 0);
+                } else {
+                  if (dragIdRef.current) {
+                    window.dispatchEvent(
+                      new CustomEvent("jarvis:gesture-release", {
+                        detail: {
+                          id: dragIdRef.current,
+                          x: tipPos.x,
+                          y: tipPos.y,
+                        },
+                      }),
+                    );
+                    dragIdRef.current = null;
+                  }
+
+                  // —— Point hold ≥ 1s = click ——
+                  if (mode === "point") {
+                    pointFramesRef.current += 1;
+                    if (pointFramesRef.current >= POINT_ARM_FRAMES) {
+                      if (pointSinceRef.current == null) {
+                        pointSinceRef.current = now;
+                      }
+                      const need = Math.max(400, tracking.pointClickMs || 1000);
+                      const holdMs = now - pointSinceRef.current;
+                      const hold = Math.min(1, holdMs / need);
+                      holdProgressRef.current = pointClickedRef.current
+                        ? 0
+                        : hold;
+                      paintCircle(0, tipPos, mode, holdProgressRef.current);
+                      const cooldown = tracking.pointClickCooldownMs || 700;
+                      if (
+                        !pointClickedRef.current &&
+                        holdMs >= need &&
+                        now - lastPointClickRef.current >= cooldown
+                      ) {
+                        const st = useStore.getState();
+                        const dockLocked =
+                          st.dockHot || Date.now() < st.dockDropLockUntil;
+                        const el = document.elementFromPoint(
+                          tipPos.x,
+                          tipPos.y,
+                        ) as HTMLElement | null;
+                        const overDock = !!el?.closest("#jarvis-icon-dock");
+                        if (!(dockLocked && overDock)) {
+                          clickAtPoint(tipPos.x, tipPos.y);
+                        }
+                        pointClickedRef.current = true;
+                        lastPointClickRef.current = now;
+                        holdProgressRef.current = 0;
+                        paintCircle(0, tipPos, mode, 0);
+                      }
+                    } else {
+                      holdProgressRef.current = 0;
+                      paintCircle(0, tipPos, mode, 0);
+                    }
+                  } else {
+                    clearPointHold();
+                    paintCircle(0, tipPos, mode, 0);
+                  }
+                }
+              }
+            }
+          } else {
+            clearPointHold();
+            scrollAnchorYRef.current = null;
+            vizFiltersRef.current[0].reset();
+            if (dragIdRef.current) {
+              window.dispatchEvent(
+                new CustomEvent("jarvis:gesture-release", {
+                  detail: { id: dragIdRef.current, x: -1, y: -1 },
+                }),
+              );
+              dragIdRef.current = null;
+            }
+            if (scaleIdRef.current) {
               window.dispatchEvent(
                 new CustomEvent("jarvis:gesture-release", {
                   detail: { id: scaleIdRef.current },
@@ -625,8 +739,11 @@ export default function GestureOverlay() {
           if (now - lastStatusRef.current > STATUS_MS) {
             lastStatusRef.current = now;
             const modes = primary.map((p) => p.mode).join("+") || "—";
+            const holdPct = Math.round(holdProgressRef.current * 100);
             setGestureStatus(
-              `hands · ${primary.length} · ${modes} · pinch=click · fist=drag · 2=scale`,
+              holdPct > 0
+                ? `hands · ${primary.length} · ${modes} · click ${holdPct}%`
+                : `hands · ${primary.length} · ${modes} · point 1s · fist · pinch↕`,
             );
           }
         };
@@ -637,23 +754,6 @@ export default function GestureOverlay() {
         console.error("[hands]", e);
         setGestureStatus(`hands failed: ${e?.message || e}`);
       }
-    };
-
-    const paintCircle = (
-      idx: number,
-      pos: Pt | null,
-      mode: "pinch" | "fist" | "open" | null,
-    ) => {
-      const el = circleRefs.current[idx];
-      if (!el) return;
-      if (!pos || !mode) {
-        el.style.opacity = "0";
-        return;
-      }
-      el.style.opacity = "1";
-      const scale = mode === "pinch" ? 1.2 : 1;
-      el.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%) scale(${scale})`;
-      el.dataset.mode = mode;
     };
 
     // When the HUD is occluded, rVFC may stall — pause scheduler, use interval only.
@@ -771,7 +871,12 @@ export default function GestureOverlay() {
     scaleIdRef.current = null;
     vizFiltersRef.current[0].reset();
     vizFiltersRef.current[1].reset();
-    openTipRef.current = [null, null];
+    pointSinceRef.current = null;
+    pointFramesRef.current = 0;
+    pointClickedRef.current = false;
+    holdProgressRef.current = 0;
+    scrollAnchorYRef.current = null;
+    scrollCursorRef.current = null;
     requestDesktopOverlay(false);
     try {
       delete document.body.dataset.jarvisHands;
@@ -814,6 +919,13 @@ export default function GestureOverlay() {
         className="fixed inset-0 z-[84] pointer-events-none w-full h-full"
       />
 
+      <div
+        ref={holdRingRef}
+        className="hands-hold-ring fixed top-0 left-0 z-[85] pointer-events-none opacity-0"
+        style={{ willChange: "transform, opacity" }}
+        aria-hidden
+      />
+
       {[0, 1].map((i) => (
         <div
           key={i}
@@ -841,13 +953,31 @@ export default function GestureOverlay() {
           background: #3b9eff;
           box-shadow: 0 0 10px rgba(59, 158, 255, 0.85), 0 0 2px rgba(255,255,255,0.9);
         }
+        .hands-cursor[data-mode="point"] {
+          background: #7dd3fc;
+          box-shadow: 0 0 12px rgba(125, 211, 252, 0.95);
+        }
         .hands-cursor[data-mode="pinch"] {
-          background: #e0f2fe;
-          box-shadow: 0 0 14px rgba(224, 242, 254, 1), 0 0 0 6px rgba(59, 158, 255, 0.35);
+          background: #a5f3fc;
+          box-shadow: 0 0 14px rgba(165, 243, 252, 1), 0 0 0 5px rgba(34, 211, 238, 0.28);
         }
         .hands-cursor[data-mode="fist"] {
           background: #fbbf24;
           box-shadow: 0 0 12px rgba(251, 191, 36, 0.9);
+        }
+        .hands-hold-ring {
+          width: 42px;
+          height: 42px;
+          border-radius: 50%;
+          background: conic-gradient(
+            from -90deg,
+            rgba(224, 242, 254, 0.98) calc(var(--hold, 0) * 100%),
+            rgba(59, 158, 255, 0.12) 0
+          );
+          -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+          mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+          filter: drop-shadow(0 0 6px rgba(125, 211, 252, 0.55));
+          transition: opacity 80ms linear;
         }
       `}</style>
     </>

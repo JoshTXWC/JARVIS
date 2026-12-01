@@ -1,6 +1,14 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { DEFAULT_DOCKED, DOCKABLE_IDS } from "./dockCatalog";
+import {
+  ALWAYS_SLOTTED,
+  DEFAULT_DOCKED,
+  DOCKABLE_IDS,
+  isDockable,
+  isWorkspaceDock,
+  type DockableId,
+  type WorkspaceDockId,
+} from "./dockCatalog";
 
 export type OrbState = "idle" | "listening" | "thinking" | "speaking" | "executing" | "error";
 
@@ -343,15 +351,42 @@ interface StoreState {
   setDesktopGesture: (v: string) => void;
   desktopCalibrating: boolean;
   setDesktopCalibrating: (v: boolean) => void;
-  // World background: centered orb, neural cloud, or full-bleed chat stage.
-  backgroundMode: "orb" | "neural" | "chat";
-  setBackgroundMode: (m: "orb" | "neural" | "chat") => void;
-  /** Live voice / STT snippet shown in the full-chat voice chip. */
+  // Orb-centric canvas (chat stage removed).
+  backgroundMode: "orb" | "neural";
+  setBackgroundMode: (m: "orb" | "neural") => void;
+  /** Live voice / STT snippet shown in the voice chip. */
   liveTranscript: string;
   setLiveTranscript: (v: string) => void;
   // Command Center view routing (replaces floating-panel canvas).
   activeView: string;
   setActiveView: (v: string) => void;
+  /**
+   * Panels that own a dock slot. Main tools always; workspace tools after first open.
+   * Undocked = empty slot + floating window. Docked = icon in the rail.
+   */
+  knownPanels: string[];
+  /** Open a workspace tool as a floating window (creates dock slot if needed). */
+  openWorkspace: (tab?: WorkspaceTab) => void;
+  /** Dismiss a temporary workspace window (X) — removes slot until opened again. */
+  closePanel: (id: string) => void;
+  // Appearance
+  theme: "dark" | "light";
+  setTheme: (t: "dark" | "light") => void;
+  chatSearchQuery: string;
+  setChatSearchQuery: (q: string) => void;
+}
+
+export type WorkspaceTab = WorkspaceDockId;
+
+/** Map a media card kind onto the floating workspace window that should show it. */
+export function workspaceTabForMedia(kind: MediaKind): WorkspaceTab {
+  // Pages/search no longer open an in-app browser — media/3D still do.
+  if (kind === "model3d" || kind === "galaxy") return "model3d";
+  return "media";
+}
+
+function ensureKnown(known: string[], id: string): string[] {
+  return known.includes(id) ? known : [...known, id];
 }
 
 let _id = 0;
@@ -465,6 +500,23 @@ export const useStore = create<StoreState>()(persist((set) => ({
   media: [],
   pushMedia: (c) =>
     set((st) => {
+      const visual =
+        c.kind === "image" ||
+        c.kind === "images" ||
+        c.kind === "video" ||
+        c.kind === "videos" ||
+        c.kind === "webcam" ||
+        c.kind === "model3d" ||
+        c.kind === "galaxy";
+      const tab = workspaceTabForMedia(c.kind);
+      // Only open a floating window for local visual media — pages/search use the system browser.
+      const openPatch = visual
+        ? {
+            knownPanels: ensureKnown(st.knownPanels, tab),
+            dockedPanels: st.dockedPanels.filter((p) => p !== tab),
+            backgroundMode: "orb" as const,
+          }
+        : { backgroundMode: "orb" as const };
       // Check if a card of the same kind (e.g., "image") already exists and is not pinned.
       // If so, we append the items to that existing card instead of creating a new one.
       const existingIdx = st.media.findIndex(m => m.kind === c.kind && !m.pinned);
@@ -487,9 +539,9 @@ export const useStore = create<StoreState>()(persist((set) => ({
             if (!m.pinned && removed < next.length - 30) { removed++; continue; }
             trimmed.push(m);
           }
-          return { media: trimmed };
+          return { media: trimmed, ...openPatch };
         }
-        return { media: next };
+        return { media: next, ...openPatch };
       }
 
       // Standard push if no matching unpinned card found
@@ -502,9 +554,9 @@ export const useStore = create<StoreState>()(persist((set) => ({
           if (!m.pinned && removed < cutoff) { removed++; continue; }
           trimmed.push(m);
         }
-        return { media: trimmed };
+        return { media: trimmed, ...openPatch };
       }
-      return { media: next };
+      return { media: next, ...openPatch };
     }),
   removeMedia: (id) => set((st) => ({ media: st.media.filter((m) => m.id !== id) })),
   pinMedia: (id, pinned) =>
@@ -517,23 +569,30 @@ export const useStore = create<StoreState>()(persist((set) => ({
   activeView: "command",
   setActiveView: (v) => set({ activeView: v }),
   dockedPanels: [...DEFAULT_DOCKED],
+  knownPanels: [...ALWAYS_SLOTTED],
   dockPanel: (id) =>
     set((st) => {
+      if (!isDockable(id)) return {};
       const next = st.dockedPanels.includes(id)
         ? st.dockedPanels
         : [...st.dockedPanels, id];
       return {
         dockedPanels: next,
+        knownPanels: ensureKnown(st.knownPanels, id),
         dockHot: false,
         activeView: st.activeView === id ? "command" : st.activeView,
       };
     }),
   undockPanel: (id) =>
-    set((st) => ({
-      dockedPanels: st.dockedPanels.filter((p) => p !== id),
-      dockHot: false,
-      activeView: id,
-    })),
+    set((st) => {
+      if (!isDockable(id)) return {};
+      return {
+        dockedPanels: st.dockedPanels.filter((p) => p !== id),
+        knownPanels: ensureKnown(st.knownPanels, id),
+        dockHot: false,
+        activeView: id,
+      };
+    }),
   clearDockedPanels: () => set({ dockedPanels: [], dockHot: false }),
   dockHot: false,
   setDockHot: (v) => set({ dockHot: v }),
@@ -577,7 +636,11 @@ export const useStore = create<StoreState>()(persist((set) => ({
     set((st) => ({ swarms: st.swarms.filter((r) => r.id !== runId) })),
   plan: null,
   setPlan: ({ text, steps }) =>
-    set({ plan: { text, steps, done: 0, complete: false, ts: Date.now() } }),
+    set((st) => ({
+      plan: { text, steps, done: 0, complete: false, ts: Date.now() },
+      knownPanels: ensureKnown(st.knownPanels, "plan"),
+      dockedPanels: st.dockedPanels.filter((p) => p !== "plan"),
+    })),
   advancePlan: () =>
     set((st) =>
       st.plan && !st.plan.complete
@@ -651,15 +714,46 @@ export const useStore = create<StoreState>()(persist((set) => ({
   desktopCalibrating: false,
   setDesktopCalibrating: (v) => set({ desktopCalibrating: v }),
   backgroundMode: "orb",
-  setBackgroundMode: (m) => set({ backgroundMode: m }),
+  setBackgroundMode: (m) => set({ backgroundMode: m === "neural" ? "neural" : "orb" }),
   liveTranscript: "",
   setLiveTranscript: (v) => set({ liveTranscript: v }),
+  openWorkspace: (tab) =>
+    set((st) => {
+      const id = (tab || "media") as DockableId;
+      if (!isWorkspaceDock(id) && id !== "chat") return {};
+      return {
+        knownPanels: ensureKnown(st.knownPanels, id),
+        dockedPanels: st.dockedPanels.filter((p) => p !== id),
+        backgroundMode: "orb",
+        activeView: id,
+      };
+    }),
+  closePanel: (id) =>
+    set((st) => {
+      // Main tools cannot be dismissed — only docked.
+      if (!isWorkspaceDock(id)) return {};
+      return {
+        dockedPanels: st.dockedPanels.filter((p) => p !== id),
+        knownPanels: st.knownPanels.filter((p) => p !== id),
+        dockHot: false,
+      };
+    }),
+  theme: "dark",
+  setTheme: (t) => {
+    try {
+      document.documentElement.dataset.theme = t;
+      document.documentElement.classList.toggle("light", t === "light");
+    } catch { /* ignore */ }
+    set({ theme: t });
+  },
+  chatSearchQuery: "",
+  setChatSearchQuery: (q) => set({ chatSearchQuery: q }),
 }), {
   // Persist only durable, user-meaningful slices. Ephemeral runtime state
   // (orb, audio levels, mic flags, transient overlays, attachments) lives
   // in memory only so refresh starts clean.
   name: "jarvis.store.v1",
-  version: 4,
+  version: 6,
   storage: createJSONStorage(() => localStorage),
   migrate: (persisted, version) => {
     const p = (persisted || {}) as Record<string, unknown>;
@@ -672,11 +766,18 @@ export const useStore = create<StoreState>()(persist((set) => ({
     if (version < 4) {
       p.gestureEnabled = false;
     }
-    if (
-      p.backgroundMode !== "orb" &&
-      p.backgroundMode !== "neural" &&
-      p.backgroundMode !== "chat"
-    ) {
+    // v5: (legacy) agent workspace stage — superseded by v6 orb-only.
+    if (version < 5) {
+      p.theme = p.theme === "light" ? "light" : "dark";
+    }
+    // v6: always orb-centric; dock slots for tools.
+    if (version < 6) {
+      p.backgroundMode = "orb";
+      p.knownPanels = [...ALWAYS_SLOTTED];
+      // Chat + Health on canvas; Settings in the dock.
+      p.dockedPanels = [...DEFAULT_DOCKED];
+    }
+    if (p.backgroundMode !== "orb" && p.backgroundMode !== "neural") {
       p.backgroundMode = "orb";
     }
     return p as typeof persisted;
@@ -690,6 +791,7 @@ export const useStore = create<StoreState>()(persist((set) => ({
     bargeIn:      state.bargeIn,
     wakeEnabled:  state.wakeEnabled,
     dockedPanels: state.dockedPanels,
+    knownPanels:  state.knownPanels,
     // Do NOT persist gestureEnabled — Hands stays off until the user enables it.
     handsCamMode: state.handsCamMode,
     handsShowCam: state.handsShowCam,
@@ -697,7 +799,8 @@ export const useStore = create<StoreState>()(persist((set) => ({
     desktopControlMode: state.desktopControlMode,
     desktopOverlayEnabled: state.desktopOverlayEnabled,
     desktopVizMode: state.desktopVizMode,
-    backgroundMode: state.backgroundMode,
+    backgroundMode: state.backgroundMode === "neural" ? "neural" : "orb",
+    theme: state.theme,
   }),
   // After rehydrate, mark streaming chats as finalised (their stream never
   // resumes across a reload) and strip the lightbox/reader overlays.
@@ -726,13 +829,23 @@ export const useStore = create<StoreState>()(persist((set) => ({
         state.dockedPanels = [...state.dockedPanels, id];
       }
     }
-    if (
-      state.backgroundMode !== "orb" &&
-      state.backgroundMode !== "neural" &&
-      state.backgroundMode !== "chat"
-    ) {
-      state.backgroundMode = "orb";
+    if (!state.knownPanels?.length) {
+      state.knownPanels = [...ALWAYS_SLOTTED];
+    } else {
+      state.knownPanels = state.knownPanels.filter((id) => allowed.has(id));
+      for (const id of ALWAYS_SLOTTED) {
+        if (!state.knownPanels.includes(id)) state.knownPanels = [...state.knownPanels, id];
+      }
     }
+    // Always orb-centric — migrate away from chat stage.
+    state.backgroundMode = state.backgroundMode === "neural" ? "neural" : "orb";
+    if (state.theme !== "light" && state.theme !== "dark") {
+      state.theme = "dark";
+    }
+    try {
+      document.documentElement.dataset.theme = state.theme;
+      document.documentElement.classList.toggle("light", state.theme === "light");
+    } catch { /* ignore */ }
     // Hands is always an explicit opt-in — never restore camera/tracking on boot.
     state.gestureEnabled = false;
     state.desktopControlEnabled = false;
