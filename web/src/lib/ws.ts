@@ -403,6 +403,7 @@ class JarvisWS {
         st.completePlan();
         break;
       case "desktop_control_status": {
+        if (window.jarvis?.desktopSupported) break;
         if (typeof m.enabled === "boolean") st.setDesktopControlEnabled(m.enabled);
         if (m.mode === "hud" || m.mode === "precision" || m.mode === "spatial") {
           st.setDesktopControlMode(m.mode);

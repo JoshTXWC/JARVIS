@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
+import { Monitor } from "lucide-react";
 import { closeBarehands } from "../../lib/api";
+import { setBarehandsMode } from "../../lib/hands/desktopBridge";
 import { useStore } from "../../lib/store";
 
 export default function TopBar() {
@@ -14,7 +16,7 @@ export default function TopBar() {
   const setBarehandsOpen = useStore((s) => s.setBarehandsOpen);
   const setBarehandsBusy = useStore((s) => s.setBarehandsBusy);
   const gestureEnabled = useStore((s) => s.gestureEnabled);
-  const setGestureEnabled = useStore((s) => s.setGestureEnabled);
+  const desktopHands = useStore((s) => s.desktopControlEnabled && s.gestureEnabled);
   const backgroundMode = useStore((s) => s.backgroundMode);
   const setBackgroundMode = useStore((s) => s.setBackgroundMode);
 
@@ -54,7 +56,7 @@ export default function TopBar() {
       return;
     }
     if (handsOn) {
-      setGestureEnabled(false);
+      setBarehandsMode("off");
       if (barehandsOpen) {
         setBarehandsBusy(true);
         try {
@@ -66,7 +68,7 @@ export default function TopBar() {
       }
       return;
     }
-    setGestureEnabled(true);
+    setBarehandsMode("hud");
   };
 
   const onSearch = (e: React.FormEvent) => {
@@ -150,6 +152,16 @@ export default function TopBar() {
         >
           <HandIcon />
         </IconBtn>
+        {window.jarvis?.desktopSupported && (
+          <IconBtn
+            title={desktopHands ? "Stop BareHands Desktop" : "Start BareHands Desktop (Ctrl+Shift+Alt+M)"}
+            active={desktopHands}
+            disabled={barehandsOpen}
+            onClick={() => setBarehandsMode(desktopHands ? "off" : "desktop")}
+          >
+            <Monitor size={16} aria-hidden="true" />
+          </IconBtn>
+        )}
         <IconBtn title="Notifications" onClick={() => setActiveView("conversations")}>
           <BellIcon />
         </IconBtn>
@@ -196,6 +208,7 @@ function IconBtn({
     <button
       type="button"
       title={title}
+      aria-label={title}
       onClick={onClick}
       disabled={disabled}
       className={`cc-icon-btn ${active ? "active" : ""}`}

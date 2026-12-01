@@ -1,3 +1,5 @@
+import type { DesktopMenuViz } from "./desktopMenu";
+
 export type HandsMode = "hud" | "precision" | "spatial";
 export type HandsVizMode = "skeleton" | "minimal" | "hidden";
 
@@ -18,6 +20,7 @@ export type HandsFrame = {
   poses?: string[];
   /** Control-mode fingertip cursor for the system overlay (desktop UV). */
   cursor?: HandsCursorViz | null;
+  menu?: DesktopMenuViz | null;
   /** Camera frame size — overlay uses this for object-cover skeleton mapping. */
   videoW?: number;
   videoH?: number;

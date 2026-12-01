@@ -22,9 +22,10 @@ const ALLOWED_OUT = new Set([
   "jarvis:desktop-inject-arm",
 ]);
 
-const ALLOWED_INVOKE = new Set(["jarvis:virtual-screen"]);
+const ALLOWED_INVOKE = new Set(["jarvis:desktop-layout"]);
 
 contextBridge.exposeInMainWorld("jarvis", {
+  desktopSupported: process.platform === "win32",
   // Renderer → main (fire-and-forget signal, no return).
   send: (channel, payload) => {
     if (!ALLOWED_OUT.has(channel)) return;
@@ -41,6 +42,7 @@ contextBridge.exposeInMainWorld("jarvis", {
       "jarvis:trigger-wake",
       "jarvis:desktop-overlay-action",
       "jarvis:desktop-emergency-stop",
+      "jarvis:desktop-layout-changed",
     ]);
     if (!valid.has(channel)) return () => {};
     const wrapped = (_evt, ...args) => cb(...args);

@@ -10,6 +10,19 @@
   ];
   const canvas = document.getElementById("c");
   const ctx = canvas.getContext("2d");
+  const chip = document.getElementById("chip");
+  const panel = document.getElementById("actions");
+  const title = document.getElementById("actionTitle");
+  const tiles = document.getElementById("actionTiles");
+  const gesture = document.getElementById("gesture");
+  const hint = document.getElementById("hint");
+  const signal = document.getElementById("signal");
+  const labels = {
+    point: "Pointing", ready: "Ready", approach: "Pinch to click", locked: "Pinching",
+    drag_ready: "Move to drag", dragging: "Dragging", right_pinch: "Right-click",
+    scroll: "Scroll", fist: "Window grab", menu_ready: "Opening actions",
+    menu: "Choosing action", releasing: "Released", lost: "Show your hand",
+  };
   const state = {
     viz: "skeleton",
     opacity: 0.9,
@@ -21,7 +34,7 @@
     cursor: null,
     videoW: 1280,
     videoH: 720,
-    collapsed: false,
+    menu: null,
     lastFrameAt: 0,
     pulseT: 0,
   };
@@ -83,7 +96,7 @@
         : 13;
 
     // Hold progress arc (drag ready)
-    if (phase === "locked" || phase === "drag_ready") {
+    if (["locked", "drag_ready", "right_pinch", "menu_ready", "scroll", "fist"].includes(phase)) {
       ctx.beginPath();
       ctx.strokeStyle = "rgba(34,211,238,0.25)";
       ctx.lineWidth = 2.5;
@@ -141,7 +154,7 @@
       return;
     }
 
-    if (phase === "fist") {
+    if (phase === "fist" && hold >= 1) {
       ctx.beginPath();
       ctx.fillStyle = "rgba(251,191,36,0.9)";
       ctx.shadowColor = "rgba(251,191,36,0.8)";
@@ -173,10 +186,10 @@
 
   function draw() {
     ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
-    if (state.viz === "hidden") return;
+    if (state.paused || !state.tracking || (state.viz === "hidden" && !state.menu)) return;
     ctx.globalAlpha = state.opacity;
 
-    if (state.viz === "skeleton" && state.hands.length) {
+    if (!state.menu && state.viz === "skeleton" && state.hands.length) {
       for (const hand of state.hands) {
         const pts = hand.map(mapSkeletonPt);
         ctx.strokeStyle = "rgba(34,211,238,0.5)";
@@ -202,47 +215,54 @@
       }
     }
 
-    // Calibrated desktop cursor (may intentionally differ from skeleton tip).
-    var c = cursorPx(state.cursor);
-    if (!c && state.viz === "minimal" && state.hands.length && state.hands[0] && state.hands[0][8]) {
-      var tip = mapSkeletonPt(state.hands[0][8]);
-      c = { x: tip.x, y: tip.y, phase: "point", approach: 0, hold: 0 };
-    }
-    if (c && state.tracking && (state.viz === "skeleton" || state.viz === "minimal")) {
-      drawCursor(c);
-    }
-
+    if (state.cursor) drawCursor(cursorPx(state.cursor));
     ctx.globalAlpha = 1;
   }
 
   function syncChip() {
-    var age = Date.now() - state.lastFrameAt;
-    var label = state.gesture || "waiting";
-    if (state.paused) label = "paused";
-    else if (!state.lastFrameAt) label = "waiting";
-    else if (age > 1500) label = "no signal";
-    else if (!state.tracking) label = "seeking";
+    if (state.paused) gesture.textContent = "Paused";
+    else if (!state.lastFrameAt) gesture.textContent = "Starting camera…";
+    else if (Date.now() - state.lastFrameAt > 1200) gesture.textContent = "Camera signal unavailable";
+    else gesture.textContent = state.tracking ? labels[state.gesture] || "Ready" : "Show your hand";
+    signal.classList.toggle("active", !state.paused && state.tracking);
+    hint.textContent = state.paused ? "Ctrl + Shift + Alt + P to resume" :
+      state.menuEnabled ? "Hold an open palm for actions · Ctrl + Shift + Alt + P to pause" :
+      "Index pinch to click · Ctrl + Shift + Alt + P to pause";
+  }
 
-    var modeLabel = String(state.mode || "—");
-    if (modeLabel === "precision" || modeLabel === "spatial") modeLabel = "control";
-    document.getElementById("mode").textContent = modeLabel.toUpperCase();
-    document.getElementById("gesture").textContent = label;
-    document.getElementById("cam").classList.toggle("off", !state.tracking);
-    document.getElementById("pauseBtn").textContent = state.paused ? "Resume" : "Pause";
-    document.getElementById("chip").classList.toggle("hidden", state.collapsed);
-    document.getElementById("collapsed").classList.toggle("show", state.collapsed);
+  function syncMenu() {
+    const menu = state.paused ? null : state.menu;
+    panel.hidden = !menu;
+    if (!menu) return;
+    const { x, y, width, height } = menu.bounds;
+    Object.assign(panel.style, { left: x + "px", top: y + "px", width: width + "px", height: height + "px" });
+    if (title.textContent !== menu.title) {
+      title.textContent = menu.title;
+      tiles.replaceChildren(...menu.items.map(([id, label]) => {
+        const tile = document.createElement("div");
+        tile.className = "tile";
+        tile.dataset.action = id;
+        tile.textContent = label;
+        return tile;
+      }));
+    }
+    for (const tile of tiles.children) {
+      tile.classList.toggle("selected", tile.dataset.action === menu.selected);
+    }
   }
 
   function onFrame(frame) {
     state.lastFrameAt = Date.now();
     state.hands = (frame && frame.hands) || [];
     state.cursor = (frame && frame.cursor) || null;
+    state.menu = frame?.menu ?? null;
     if (frame && frame.videoW) state.videoW = frame.videoW;
     if (frame && frame.videoH) state.videoH = frame.videoH;
     state.tracking = !(frame && frame.lost) && (state.hands.length > 0 || !!state.cursor);
     if (frame && frame.poses && frame.poses.length) state.gesture = frame.poses[0];
     else state.gesture = state.tracking ? "track" : "seeking";
     syncChip();
+    syncMenu();
     draw();
   }
 
@@ -252,8 +272,15 @@
     if (meta.viz_mode) state.viz = meta.viz_mode;
     if (typeof meta.overlay_opacity === "number") state.opacity = meta.overlay_opacity;
     if (typeof meta.paused === "boolean") state.paused = meta.paused;
-    if (meta.gesture) state.gesture = meta.gesture;
+    if (typeof meta.menu_enabled === "boolean") state.menuEnabled = meta.menu_enabled;
+    if (meta.chipPosition) {
+      chip.style.left = meta.chipPosition.x + "px";
+      chip.style.top = meta.chipPosition.y + "px";
+      chip.style.bottom = "auto";
+    }
+    if (meta.paused) state.menu = null;
     syncChip();
+    syncMenu();
     draw();
   }
 
@@ -266,31 +293,17 @@
   }
   requestAnimationFrame(tickPulse);
 
-  setInterval(syncChip, 400);
-
-  if (window.jarvisOverlay) {
-    window.jarvisOverlay.onFrame(onFrame);
-    window.jarvisOverlay.onMeta(onMeta);
-    document.getElementById("pauseBtn").onclick = function () {
-      state.paused = !state.paused;
-      window.jarvisOverlay.send("toggle-pause", { paused: state.paused });
-      syncChip();
-    };
-    document.getElementById("modeBtn").onclick = function () {
-      window.jarvisOverlay.send("cycle-mode");
-    };
-    document.getElementById("hideBtn").onclick = function () {
-      state.collapsed = true;
-      syncChip();
-    };
-    document.getElementById("collapsed").onclick = function () {
-      state.collapsed = false;
-      syncChip();
-    };
-  } else {
-    state.gesture = "no bridge";
+  setInterval(() => {
+    if (state.tracking && Date.now() - state.lastFrameAt > 1200) {
+      state.tracking = false;
+      state.cursor = state.menu = null;
+      syncMenu();
+      draw();
+    }
     syncChip();
-  }
+  }, 300);
 
+  window.jarvisOverlay?.onFrame(onFrame);
+  window.jarvisOverlay?.onMeta(onMeta);
   syncChip();
 })();

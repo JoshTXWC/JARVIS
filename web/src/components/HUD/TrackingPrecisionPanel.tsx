@@ -14,6 +14,7 @@ import {
   type TrackingQualitySettings,
 } from "../../lib/hands/trackingSettings";
 import CalibrationWizard from "./CalibrationWizard";
+import { useStore } from "../../lib/store";
 
 function publish(s: TrackingQualitySettings) {
   saveTrackingSettings(s);
@@ -25,6 +26,13 @@ export default function TrackingPrecisionPanel() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [diag, setDiag] = useState<TrackingDiagnostics | null>(null);
   const [wiz, setWiz] = useState(false);
+  const setDesktopCalibrating = useStore((state) => state.setDesktopCalibrating);
+
+  useEffect(() => {
+    if (!wiz) return;
+    setDesktopCalibrating(true);
+    return () => setDesktopCalibrating(false);
+  }, [wiz, setDesktopCalibrating]);
 
   useEffect(() => {
     void listVideoInputs().then(setDevices);
@@ -206,6 +214,38 @@ export default function TrackingPrecisionPanel() {
       <div className="text-mono text-[9px] tracking-[0.22em] uppercase text-jarvis-cyan/40 pt-1">
         Pinch & drag
       </div>
+      {window.jarvis?.desktopSupported && (
+        <>
+          <Slider
+            label="Pinch confirmation (ms)"
+            value={s.pinchConfirmMs}
+            min={35}
+            max={140}
+            step={5}
+            onChange={(pinchConfirmMs) => patch({ pinchConfirmMs })}
+          />
+          <Slider
+            label="Scroll speed"
+            value={s.scrollSpeed}
+            min={0.5}
+            max={2}
+            step={0.1}
+            onChange={(scrollSpeed) => patch({ scrollSpeed })}
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <Seg
+              label="Fist window drag"
+              active={s.fistWindowDrag}
+              onClick={() => patch({ fistWindowDrag: !s.fistWindowDrag })}
+            />
+            <Seg
+              label="Open-palm menu"
+              active={s.palmMenuHoldMs > 0}
+              onClick={() => patch({ palmMenuHoldMs: s.palmMenuHoldMs ? 0 : DEFAULT_TRACKING.palmMenuHoldMs })}
+            />
+          </div>
+        </>
+      )}
       <Slider
         label="Pinch activate"
         value={s.pinchActivate}
@@ -314,6 +354,7 @@ function Seg({
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className="rounded-xl px-2 py-3 text-mono text-[10px] tracking-[0.14em] uppercase transition-all"
       style={{
         background: active ? "rgba(125,211,252,0.2)" : "rgba(8,14,26,0.4)",

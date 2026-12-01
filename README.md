@@ -89,6 +89,7 @@ Cloud assistants rent you intelligence and read your data. JARVIS doesn't.
 | 🌐 **Web + browser** | Web/image/video search as cards, readable page fetch, and a *visible* Playwright-driven Chromium. |
 | 🛠️ **Owns your PC** | Files, shell, PowerShell, Python/Node sandboxes, package installs, live CPU/GPU/RAM/disk/net telemetry. |
 | 🤖 **Agent swarm** | A 9-role agent matrix with an autonomous plan→execute→reflect loop, plus delegation to Claude Code / Codex / OpenCode. |
+| ✋ **BareHands desktop control** | Point, click, drag, scroll, and open a gesture-controlled action menu across Windows apps. [Gesture guide](docs/barehands-desktop-control.md). |
 | 🪟 **The HUD** | Arc-reactor core, voice-reactive orb, parallax depth, boot sequence, live terminal — React + Three.js. |
 | 🔒 **Safe by design** | SAFE / CAUTION / DANGEROUS tool tiers, a hard denylist, action logs, and automatic edit backups. |
 
