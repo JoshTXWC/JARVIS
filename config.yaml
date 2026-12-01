@@ -160,9 +160,10 @@ model:
   max_tokens: 4096
   request_timeout_seconds: 300
   native_tool_calls: true
-  # none | low | medium | high. Only reasoning models (qwen3, deepseek-r1,
-  # gpt-oss…) accept this; JARVIS drops it automatically if a model refuses.
-  reasoning_effort: none
+  # none | low | medium | high | very_high. Only reasoning models (qwen3,
+  # deepseek-r1, gpt-oss…) accept this; JARVIS drops it automatically if a
+  # model refuses.
+  reasoning_effort: medium
   # Prompt size: auto = lean for localhost endpoints (compact persona + only
   # the tools relevant to each request, fits Ollama's 4096-token default
   # context), full for cloud. Force with `lean` or `full`.
