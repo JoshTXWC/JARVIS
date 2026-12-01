@@ -10,11 +10,14 @@
  */
 import { useEffect, useRef } from "react";
 import {
+  getDesktopLayout,
   packLandmarks,
   publishHandsFrame,
   requestDesktopOverlay,
   sendDesktopInput,
   setDesktopInjectArmed,
+  setBarehandsPaused,
+  type DesktopLayout,
 } from "../../lib/hands/desktopBridge";
 import { cameraToPreview, edgeProximity } from "../../lib/hands/coords";
 import { handsDiagnostics } from "../../lib/hands/diagnostics";
@@ -28,13 +31,13 @@ import { OneEuroFilter2D } from "../../lib/hands/oneEuro";
 import {
   normalizedPinch,
   PrecisionController,
-  type ScreenRect,
 } from "../../lib/hands/precisionControl";
 import {
   loadTrackingSettings,
   type TrackingQualitySettings,
 } from "../../lib/hands/trackingSettings";
 import { useStore } from "../../lib/store";
+import type { HandsFrame } from "../../lib/hands/types";
 
 /** Backup tick while the HUD is occluded — Chromium can still starve RAF. */
 const HIDDEN_DETECT_MS = 33;
@@ -120,7 +123,7 @@ function drawHandNodes(
 }
 
 export default function GestureOverlay() {
-  const enabled = useStore((s) => s.gestureEnabled);
+  const enabled = useStore((s) => (s.gestureEnabled || s.desktopCalibrating) && !s.barehandsOpen);
   const showCam = useStore((s) => s.handsShowCam);
   const setHandsShowCam = useStore((s) => s.setHandsShowCam);
   const setGestureStatus = useStore((s) => s.setGestureStatus);
@@ -128,6 +131,9 @@ export default function GestureOverlay() {
   const desktopControlMode = useStore((s) => s.desktopControlMode);
   const desktopOverlayEnabled = useStore((s) => s.desktopOverlayEnabled);
   const desktopPaused = useStore((s) => s.desktopPaused);
+  const desktopCalibrating = useStore((s) => s.desktopCalibrating);
+  const desktopVizMode = useStore((s) => s.desktopVizMode);
+  const desktopSupported = !!window.jarvis?.desktopSupported;
   const setDesktopGesture = useStore((s) => s.setDesktopGesture);
   const videoRef = useRef<HTMLVideoElement>(null);
   const cloudRef = useRef<HTMLCanvasElement>(null);
@@ -153,20 +159,18 @@ export default function GestureOverlay() {
   const precisionRef = useRef(new PrecisionController());
   const identityRef = useRef(new HandIdentityTracker());
   const trackingRef = useRef<TrackingQualitySettings>(loadTrackingSettings());
-  const screenRef = useRef<ScreenRect>({ x: 0, y: 0, width: 1920, height: 1080 });
+  const layoutRef = useRef<DesktopLayout | null>(null);
   const desktopInjectRef = useRef(false);
   const desktopControlEnabledRef = useRef(desktopControlEnabled);
   const desktopOverlayEnabledRef = useRef(desktopOverlayEnabled);
   const desktopModeRef = useRef(desktopControlMode);
-  const desktopPausedRef = useRef(desktopPaused);
+  const desktopPausedRef = useRef(desktopPaused || desktopCalibrating);
   desktopControlEnabledRef.current = desktopControlEnabled;
   desktopOverlayEnabledRef.current = desktopOverlayEnabled;
   desktopModeRef.current = desktopControlMode;
-  desktopPausedRef.current = desktopPaused;
-  desktopInjectRef.current =
-    desktopControlEnabled &&
-    !desktopPaused &&
-    (desktopControlMode === "precision" || desktopControlMode === "spatial");
+  desktopPausedRef.current = desktopPaused || desktopCalibrating;
+  desktopInjectRef.current = desktopCalibrating ||
+    (desktopControlEnabled && desktopControlMode !== "hud");
 
   useEffect(() => {
     if (!enabled) {
@@ -191,8 +195,15 @@ export default function GestureOverlay() {
     const onTrackingSettings = (e: Event) => {
       const detail = (e as CustomEvent).detail as TrackingQualitySettings | undefined;
       if (!detail) return;
+      const prior = trackingRef.current;
+      if (prior.monitorPolicy !== detail.monitorPolicy || prior.monitorDisplayId !== detail.monitorDisplayId ||
+          prior.primaryHand !== detail.primaryHand) {
+        for (const op of precisionRef.current.reset()) sendDesktopInput(op);
+        identityRef.current.reset();
+      }
       trackingRef.current = detail;
       precisionRef.current.configure(detail);
+      window.jarvis?.send("jarvis:desktop-overlay-meta", { menu_enabled: detail.palmMenuHoldMs > 0 });
       vizFiltersRef.current[0].setParams(detail.vizFilter);
       vizFiltersRef.current[1].setParams(detail.vizFilter);
     };
@@ -239,13 +250,16 @@ export default function GestureOverlay() {
           cameraLabel: track?.label || "camera",
         });
 
-        setGestureStatus("hands · tip cursor · pinch lock · hold-drag · fist=window");
+        setGestureStatus("Hand tracking active");
+        let lastVideoTime = -1;
 
         const processFrame = (now: number) => {
           const videoEl = videoRef.current;
           const cloud = cloudRef.current;
           const lm = landmarkerRef.current;
-          if (!videoEl || !lm || videoEl.readyState < 2) return;
+          if (!videoEl || !lm || videoEl.readyState < 2 || track?.muted ||
+              track?.readyState !== "live" || videoEl.currentTime === lastVideoTime) return;
+          lastVideoTime = videoEl.currentTime;
 
           handsDiagnostics.markCameraFrame(now);
 
@@ -288,7 +302,7 @@ export default function GestureOverlay() {
             trackingRef.current.primaryHand,
           );
           if (slots.remapped) {
-            precisionRef.current.onHandIdentityChange();
+            for (const op of precisionRef.current.reset()) sendDesktopInput(op);
           }
 
           const orderedHands: typeof hands = [];
@@ -364,33 +378,45 @@ export default function GestureOverlay() {
             paintCircle(i, null, null);
           }
 
-          const controlArmed =
-            desktopControlEnabledRef.current &&
-            !desktopPausedRef.current &&
-            (desktopModeRef.current === "precision" ||
-              desktopModeRef.current === "spatial");
+          const layout = layoutRef.current;
+          const controlArmed = desktopSupported && layout &&
+            desktopControlEnabledRef.current && !desktopPausedRef.current &&
+            desktopModeRef.current !== "hud";
           let controlPose: string | null = null;
-          let controlCursor: {
-            phase: string;
-            u: number;
-            v: number;
-            approach: number;
-            hold: number;
-          } | null = null;
+          let controlCursor: HandsFrame["cursor"] = null;
+          let controlMenu: HandsFrame["menu"] = null;
 
           let cursorForDiag: Pt | undefined;
           if (controlArmed) {
-            const controlLm = slots.dominant?.landmarks || null;
-            const { ops, pose, viz, cursor } = precisionRef.current.frame(
-              controlLm,
-              screenRef.current,
+            const selected = tracking.monitorPolicy === "virtual" ? undefined :
+              layout.displays.find((display) => display.id === (
+                tracking.monitorPolicy === "display" ? tracking.monitorDisplayId : layout.primaryId
+              )) ?? layout.displays.find((display) => display.id === layout.primaryId);
+            const output = precisionRef.current.frame(
+              slots.dominant?.landmarks ?? null,
+              {
+                area: selected ?? layout.bounds,
+                overlay: layout.bounds,
+                displays: selected ? [selected] : layout.displays,
+              },
               now,
+              videoW / videoH,
+              desktopOverlayEnabledRef.current,
             );
-            for (const op of ops) sendDesktopInput(op);
-            controlPose = pose;
-            controlCursor = viz;
-            cursorForDiag = cursor ?? undefined;
-            setDesktopGesture(pose);
+            sendDesktopInput(output.ops);
+            if (output.pause) setBarehandsPaused(true);
+            controlPose = output.pose;
+            controlCursor = output.viz;
+            controlMenu = output.menu && {
+              ...output.menu,
+              bounds: {
+                ...output.menu.bounds,
+                x: output.menu.bounds.x - layout.bounds.x,
+                y: output.menu.bounds.y - layout.bounds.y,
+              },
+            };
+            cursorForDiag = output.cursor ?? undefined;
+            setDesktopGesture(output.pose);
           } else if (primary[0]) {
             setDesktopGesture(primary[0].mode);
           } else {
@@ -420,6 +446,7 @@ export default function GestureOverlay() {
               ? [controlPose, ...primary.slice(1).map((p) => p.mode)]
               : primary.map((p) => p.mode),
             cursor: controlCursor,
+            menu: controlMenu,
             videoW,
             videoH,
             dominantIndex: 0,
@@ -427,7 +454,7 @@ export default function GestureOverlay() {
           };
           publishHandsFrame(framePayload, {
             overlay: true,
-            inject: desktopControlEnabledRef.current,
+            inject: !window.jarvis && desktopControlEnabledRef.current && !desktopPausedRef.current,
           });
           // Local event for calibration wizard (camera-space landmarks).
           window.dispatchEvent(
@@ -624,18 +651,17 @@ export default function GestureOverlay() {
 
           if (now - lastStatusRef.current > STATUS_MS) {
             lastStatusRef.current = now;
-            const modes = primary.map((p) => p.mode).join("+") || "—";
-            setGestureStatus(
-              `hands · ${primary.length} · ${modes} · pinch=click · fist=drag · 2=scale`,
-            );
+            setGestureStatus(primary.length ? "Hand tracking active" : "Show your hand to the camera");
           }
         };
 
         processFrameRef.current = processFrame;
-        scheduler.start(video, (now) => processFrame(now));
-      } catch (e: any) {
-        console.error("[hands]", e);
-        setGestureStatus(`hands failed: ${e?.message || e}`);
+        if (!document.hidden) scheduler.start(video, (now) => processFrame(now));
+      } catch (error) {
+        if (cancelled) return;
+        console.error("[hands]", error);
+        stop();
+        setGestureStatus(error instanceof Error ? error.message : "Could not start hand tracking");
       }
     };
 
@@ -692,58 +718,58 @@ export default function GestureOverlay() {
   }, [enabled]);
 
   useEffect(() => {
-    const want = enabled && desktopOverlayEnabled;
+    const want = desktopSupported && enabled && desktopOverlayEnabled && desktopControlEnabled &&
+      desktopControlMode !== "hud";
     if (want) {
       requestDesktopOverlay(true);
       window.jarvis?.send?.("jarvis:desktop-overlay-meta", {
         mode: desktopControlEnabled ? desktopControlMode : "hud",
-        viz_mode: useStore.getState().desktopVizMode,
-        paused: desktopPaused,
+        viz_mode: desktopVizMode,
+        paused: desktopPaused || desktopCalibrating,
+        menu_enabled: trackingRef.current.palmMenuHoldMs > 0,
       });
     } else {
       requestDesktopOverlay(false);
     }
   }, [
+    desktopSupported,
     enabled,
     desktopControlEnabled,
     desktopOverlayEnabled,
     desktopControlMode,
     desktopPaused,
+    desktopCalibrating,
+    desktopVizMode,
   ]);
 
   useEffect(() => {
-    const armed =
-      enabled &&
-      desktopControlEnabled &&
-      !desktopPaused &&
-      (desktopControlMode === "precision" || desktopControlMode === "spatial");
-    if (!armed) {
-      const drop = precisionRef.current.reset();
-      for (const op of drop) sendDesktopInput(op);
-      sendDesktopInput({ op: "release" });
-    }
-    setDesktopInjectArmed(armed);
-    if (armed && window.jarvis?.invoke) {
-      void window.jarvis.invoke("jarvis:virtual-screen").then((b: any) => {
-        if (b && b.width && b.height) {
-          screenRef.current = {
-            x: b.x || 0,
-            y: b.y || 0,
-            width: b.width,
-            height: b.height,
-          };
-        }
-      });
-    }
-    return () => {
-      if (armed) {
-        const drop = precisionRef.current.reset();
-        for (const op of drop) sendDesktopInput(op);
-        sendDesktopInput({ op: "release" });
-        setDesktopInjectArmed(false);
-      }
+    const armed = desktopSupported && enabled && desktopControlEnabled &&
+      desktopControlMode !== "hud" && !desktopPaused && !desktopCalibrating;
+    if (!armed) return;
+
+    let active = true;
+    let layoutRequest = 0;
+    const updateLayout = () => {
+      const request = ++layoutRequest;
+      // Ignore incoming frames until fresh display geometry is available.
+      layoutRef.current = null;
+      for (const op of precisionRef.current.reset()) sendDesktopInput(op);
+      void getDesktopLayout().then((layout) => {
+        if (!active || request !== layoutRequest || !layout?.displays.length) return;
+        layoutRef.current = layout;
+        setDesktopInjectArmed(true);
+      }).catch(() => undefined);
     };
-  }, [enabled, desktopControlEnabled, desktopControlMode, desktopPaused]);
+    const off = window.jarvis?.on("jarvis:desktop-layout-changed", updateLayout);
+    updateLayout();
+    return () => {
+      active = false;
+      off?.();
+      layoutRef.current = null;
+      precisionRef.current.reset();
+      setDesktopInjectArmed(false);
+    };
+  }, [desktopSupported, enabled, desktopControlEnabled, desktopControlMode, desktopPaused, desktopCalibrating]);
 
   function stop() {
     schedulerRef.current?.stop();
@@ -755,7 +781,7 @@ export default function GestureOverlay() {
     }
     window.jarvis?.send?.("jarvis:hands-active", false);
     setDesktopInjectArmed(false);
-    sendDesktopInput({ op: "release" });
+    layoutRef.current = null;
     precisionRef.current.reset();
     identityRef.current.reset();
     handsDiagnostics.reset();

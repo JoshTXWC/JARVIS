@@ -18,7 +18,7 @@ class WindowInfo:
 class WindowBackend(Protocol):
     def virtual_screen(self) -> ScreenRect: ...
     def primary_screen(self) -> ScreenRect: ...
-    def window_from_point(self, x: int, y: int) -> WindowInfo | None: ...
+    def window_from_point(self, x: int, y: int, *, ignore_hwnd: int = 0) -> WindowInfo | None: ...
     def move_resize(self, hwnd: int, x: int, y: int, w: int, h: int) -> None: ...
     def minimize(self, hwnd: int) -> None: ...
     def maximize(self, hwnd: int) -> None: ...
@@ -46,10 +46,10 @@ class MockWindow:
     def primary_screen(self) -> ScreenRect:
         return self.screen
 
-    def window_from_point(self, x: int, y: int) -> WindowInfo | None:
+    def window_from_point(self, x: int, y: int, *, ignore_hwnd: int = 0) -> WindowInfo | None:
         for w in reversed(self.windows or []):
             r = w.rect
-            if r.x <= x < r.x2 and r.y <= y < r.y2:
+            if w.hwnd != ignore_hwnd and r.x <= x < r.x2 and r.y <= y < r.y2:
                 return w
         return None
 
@@ -95,6 +95,17 @@ class Win32Windows:
         self._ctypes = ctypes
         self._user32 = ctypes.windll.user32
         self._wt = wt
+        self._user32.WindowFromPoint.argtypes = (wt.POINT,)
+        self._user32.WindowFromPoint.restype = wt.HWND
+        for name in ("GetAncestor", "GetWindow"):
+            function = getattr(self._user32, name)
+            function.argtypes = (wt.HWND, wt.UINT)
+            function.restype = wt.HWND
+        for name in ("IsWindowVisible", "IsIconic"):
+            getattr(self._user32, name).argtypes = (wt.HWND,)
+        self._user32.GetWindowRect.argtypes = (wt.HWND, ctypes.POINTER(wt.RECT))
+        self._user32.GetWindowTextW.argtypes = (wt.HWND, wt.LPWSTR, ctypes.c_int)
+        self._user32.SetWindowPos.argtypes = (wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
 
     def virtual_screen(self) -> ScreenRect:
         u = self._user32
@@ -109,20 +120,34 @@ class Win32Windows:
         u = self._user32
         return ScreenRect(0, 0, int(u.GetSystemMetrics(0)) or 1, int(u.GetSystemMetrics(1)) or 1)
 
-    def window_from_point(self, x: int, y: int) -> WindowInfo | None:
-        pt = self._wt.POINT(int(x), int(y))
-        hwnd = int(self._user32.WindowFromPoint(pt))
+    def window_from_point(self, x: int, y: int, *, ignore_hwnd: int = 0) -> WindowInfo | None:
+        u = self._user32
+        hwnd = u.WindowFromPoint(self._wt.POINT(x, y))
         if not hwnd:
             return None
-        # Climb to root owner for top-level window
-        root = int(self._user32.GetAncestor(hwnd, 2)) or hwnd  # GA_ROOT = 2
+        root = u.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
+        if root != ignore_hwnd:
+            return self._window_info(root)
+
+        # The overlay is click-through, but WindowFromPoint can still report it.
+        # Walk lower top-level windows in z-order and pick the first visible hit.
+        below = u.GetWindow(root, 2)  # GW_HWNDNEXT
+        while below:
+            if u.IsWindowVisible(below) and not u.IsIconic(below):
+                hit = self._window_info(below)
+                if hit and hit.title and hit.rect.x <= x < hit.rect.x2 and hit.rect.y <= y < hit.rect.y2:
+                    return hit
+            below = u.GetWindow(below, 2)
+        return None
+
+    def _window_info(self, hwnd: int) -> WindowInfo | None:
         buf = self._ctypes.create_unicode_buffer(512)
-        self._user32.GetWindowTextW(root, buf, 512)
+        self._user32.GetWindowTextW(hwnd, buf, len(buf))
         rect = self._wt.RECT()
-        if not self._user32.GetWindowRect(root, self._ctypes.byref(rect)):
+        if not self._user32.GetWindowRect(hwnd, self._ctypes.byref(rect)):
             return None
         return WindowInfo(
-            root,
+            hwnd,
             buf.value,
             ScreenRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top),
         )

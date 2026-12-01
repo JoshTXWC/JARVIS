@@ -35,6 +35,11 @@ export type TrackingQualitySettings = {
   pinchActivate: number;
   pinchRelease: number;
   pinchApproach: number;
+  pinchConfirmMs: number;
+  /** 0 disables the open-palm shortcut menu. */
+  palmMenuHoldMs: number;
+  scrollSpeed: number;
+  fistWindowDrag: boolean;
   /** Hold ms before drag can arm. */
   dragArmMs: number;
   /** Anchor movement (desktop px) required to start drag. */
@@ -72,7 +77,11 @@ export const DEFAULT_TRACKING: TrackingQualitySettings = {
   },
   pinchActivate: 0.28,
   pinchRelease: 0.36,
-  pinchApproach: 0.55,
+  pinchApproach: 0.44,
+  pinchConfirmMs: 65,
+  palmMenuHoldMs: 750,
+  scrollSpeed: 1,
+  fistWindowDrag: true,
   dragArmMs: 400,
   dragMovePx: 28,
   confidenceMin: 0.45,
@@ -99,6 +108,10 @@ export function applyPreset(
       maxJump: 280,
     };
     next.edgeCompress = 0.15;
+    next.pinchActivate = 0.28;
+    next.pinchRelease = 0.36;
+    next.pinchApproach = 0.44;
+    next.pinchConfirmMs = 45;
     next.dragArmMs = 320;
     next.dragMovePx = 34;
   } else if (preset === "precision") {
@@ -114,7 +127,9 @@ export function applyPreset(
     next.dragArmMs = 480;
     next.dragMovePx = 22;
     next.pinchActivate = 0.26;
-    next.pinchRelease = 0.34;
+    next.pinchRelease = 0.35;
+    next.pinchApproach = 0.42;
+    next.pinchConfirmMs = 90;
   } else {
     next.cursorFilter = { ...PRESET_BALANCED_EURO };
     next.vizFilter = { ...DEFAULT_TRACKING.vizFilter };
@@ -122,7 +137,9 @@ export function applyPreset(
     next.dragArmMs = 400;
     next.dragMovePx = 28;
     next.pinchActivate = 0.28;
-    next.pinchRelease = 0.36;
+    next.pinchRelease = DEFAULT_TRACKING.pinchRelease;
+    next.pinchApproach = DEFAULT_TRACKING.pinchApproach;
+    next.pinchConfirmMs = DEFAULT_TRACKING.pinchConfirmMs;
   }
   return next;
 }
@@ -137,6 +154,9 @@ export function loadTrackingSettings(): TrackingQualitySettings {
     return {
       ...DEFAULT_TRACKING,
       ...parsed,
+      pinchApproach: parsed.pinchApproach === 0.55
+        ? DEFAULT_TRACKING.pinchApproach
+        : parsed.pinchApproach ?? DEFAULT_TRACKING.pinchApproach,
       calibration: { ...DEFAULT_CALIBRATION, ...(parsed.calibration || {}) },
       cursorFilter: { ...DEFAULT_TRACKING.cursorFilter, ...(parsed.cursorFilter || {}) },
       vizFilter: { ...DEFAULT_TRACKING.vizFilter, ...(parsed.vizFilter || {}) },

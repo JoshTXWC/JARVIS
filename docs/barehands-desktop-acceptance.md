@@ -1,46 +1,14 @@
-# Barehands 2.0 — Manual Windows Acceptance Checklist
+# BareHands Windows acceptance checklist
 
-Use after enabling **Settings → Barehands Desktop Control**. Hands must be on (TopBar).
+Run `run-app.bat` on Windows 10 or 11. Test against a regular browser, File Explorer, and an editor such as VS Code. For display tests, use a second monitor at a different scale and positioned left of or above the primary.
 
-## Safety
-
-- [ ] Desktop control is **off** after a fresh install / clean settings file
-- [ ] Enabling prompts camera only through the existing Hands pipeline (one cam LED)
-- [ ] Ctrl+Shift+Alt+Esc pauses injection and releases mouse buttons
-- [ ] Disabling desktop control closes the overlay and stops SendInput
-- [ ] UAC / lock screen is **not** controllable (expected)
-
-## Precision Mode
-
-- [ ] Index finger moves the Windows cursor on the correct monitor
-- [ ] Pinch left-clicks in Chrome, File Explorer, VS Code
-- [ ] Hold-pinch drag moves a window title bar / selects text
-- [ ] Two-finger vertical motion scrolls a web page
-- [ ] Brief two-finger tap right-clicks
-- [ ] Open palm held freezes/unfreezes cursor
-- [ ] Closed fist held pauses control
-- [ ] Covering the camera releases a held mouse button
-
-## Spatial Mode
-
-- [ ] Open palm highlights/targets a window
-- [ ] Pinch-drag moves the selected window
-- [ ] Two hands apart/together resize
-- [ ] Swipe left/right switches apps (Alt+Tab)
-- [ ] Swipe up opens Task View; swipe down shows desktop
-- [ ] Edge snap works near screen edges
-- [ ] Circle opens Windows Search
-- [ ] Both open palms held opens JARVIS command menu (allow-listed)
-
-## Overlay
-
-- [ ] Skeleton visible over Chrome / Explorer / VS Code while JARVIS is minimized
-- [ ] Overlay does not block normal mouse clicks (except the small chip)
-- [ ] Viz modes: Full Skeleton / Minimal Cursor / Hidden
-- [ ] Multi-monitor: landmarks map across the virtual desktop
-
-## Regression
-
-- [ ] HUD Hands gestures still work when mode = HUD
-- [ ] Barehands stage (voice “barehands”) still opens
-- [ ] Orb / atmosphere / Neural background unchanged
+- [ ] Desktop control starts off. Start it via Settings → BareHands → Desktop, the monitor button, or Ctrl + Shift + Alt + M.
+- [ ] Switch apps and hide JARVIS to the tray. The overlay stays visible and input lands in the foreground app.
+- [ ] A brief false pinch does nothing. A deliberate index pinch clicks the item aimed at before closing the fingers. Two quick pinches open a folder.
+- [ ] A middle-finger pinch opens the context menu. Hold an index pinch and move to select text, drag a file, or resize a window.
+- [ ] A held V scrolls horizontally or vertically without moving the mouse away from the pane. A held fist moves the window under the previous pointing target.
+- [ ] Hold an open palm still. Pick Edit → Copy or Paste and verify it affects the focused editor. Open Task View, snap a window, and open the on-screen keyboard. Select Close and check for click-through.
+- [ ] Pausing releases a held drag, preserves the underlying app's focus, and resumes only when requested. Stopping turns off the camera. Cover or disconnect the camera mid-drag and verify Windows releases the button.
+- [ ] Move between monitors at different Windows display scales. Verify the overlay and native cursor agree, including with primary-only calibration. Open the action menu on the secondary display.
+- [ ] Use the Cursor, Hand, Status, and Hide overlay settings. The real mouse stays visible in each mode.
+- [ ] JARVIS-only HUD gestures and the Barehands stage still open and use the camera in turn.

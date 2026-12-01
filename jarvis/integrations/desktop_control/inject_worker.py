@@ -5,13 +5,12 @@ Protocol (one JSON object per line):
   {"op":"down","button":"left"}
   {"op":"up","button":"left"}
   {"op":"click","button":"left"}
-  {"op":"scroll","dy":1}
+  {"op":"scroll","dy":1,"dx":0}
+  {"op":"shortcut","action":"copy"}
   {"op":"release"}
-  {"op":"win_grab","x":..,"y":..}
+  {"op":"win_grab","x":..,"y":..,"overlay_hwnd":".."}
   {"op":"win_drag","x":..,"y":..}
   {"op":"win_drop"}
-  {"op":"cursor_hide"}
-  {"op":"cursor_show"}
   {"op":"ping"}
 """
 from __future__ import annotations
@@ -23,19 +22,40 @@ from .input_backend import create_input_backend
 from .windows_win import create_window_backend
 
 
-def _cursor_show_count(n: int) -> None:
+SHORTCUTS = {
+    "copy": ("ctrl", "c"),
+    "paste": ("ctrl", "v"),
+    "cut": ("ctrl", "x"),
+    "undo": ("ctrl", "z"),
+    "select_all": ("ctrl", "a"),
+    "task_view": ("win", "tab"),
+    "snap_left": ("win", "left"),
+    "snap_right": ("win", "right"),
+    "maximize": ("win", "up"),
+    "show_desktop": ("win", "d"),
+    "go_back": ("alt", "left"),
+    "go_forward": ("alt", "right"),
+    "find": ("ctrl", "f"),
+    "page_up": ("page_up",),
+    "page_down": ("page_down",),
+    "keyboard": ("win", "ctrl", "o"),
+}
+
+
+def _enable_per_monitor_dpi() -> None:
+    if sys.platform != "win32":
+        return
     import ctypes
 
     user32 = ctypes.windll.user32
-    if n < 0:
-        while user32.ShowCursor(False) >= 0:
-            pass
+    if hasattr(user32, "SetProcessDpiAwarenessContext"):
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     else:
-        while user32.ShowCursor(True) < 0:
-            pass
+        user32.SetProcessDPIAware()
 
 
 def main() -> int:
+    _enable_per_monitor_dpi()
     backend = create_input_backend()
     windows = create_window_backend()
     grab_hwnd: int | None = None
@@ -43,7 +63,6 @@ def main() -> int:
     grab_off_y = 0
     grab_w = 0
     grab_h = 0
-    cursor_hidden = False
 
     try:
         sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
@@ -59,7 +78,9 @@ def main() -> int:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-        op = str(msg.get("op") or "")
+        if not isinstance(msg, dict):
+            continue
+        op = msg.get("op")
         try:
             if op == "move":
                 backend.move_to(int(msg["x"]), int(msg["y"]))
@@ -70,14 +91,18 @@ def main() -> int:
             elif op == "click":
                 backend.click(msg.get("button") or "left")
             elif op == "scroll":
-                backend.scroll(int(msg.get("dy") or 0))
+                backend.scroll(int(msg.get("dy") or 0), int(msg.get("dx") or 0))
+            elif op == "shortcut":
+                keys = SHORTCUTS.get(msg.get("action"))
+                if keys:
+                    backend.key_combo(*keys)
             elif op == "release":
                 backend.release_all()
                 grab_hwnd = None
             elif op == "win_grab":
                 x, y = int(msg["x"]), int(msg["y"])
                 backend.move_to(x, y)
-                hit = windows.window_from_point(x, y)
+                hit = windows.window_from_point(x, y, ignore_hwnd=int(msg.get("overlay_hwnd") or 0))
                 if hit and hit.title:
                     grab_hwnd = hit.hwnd
                     grab_off_x = x - hit.rect.x
@@ -90,11 +115,6 @@ def main() -> int:
                 if grab_hwnd is not None:
                     x, y = int(msg["x"]), int(msg["y"])
                     backend.move_to(x, y)
-                    # Refresh size in case the window was resized externally
-                    hit = windows.window_from_point(x, y)
-                    if hit and hit.hwnd == grab_hwnd:
-                        grab_w = hit.rect.width
-                        grab_h = hit.rect.height
                     windows.move_resize(
                         grab_hwnd,
                         x - grab_off_x,
@@ -104,30 +124,12 @@ def main() -> int:
                     )
             elif op == "win_drop":
                 grab_hwnd = None
-            elif op == "cursor_hide":
-                if not cursor_hidden:
-                    try:
-                        _cursor_show_count(-1)
-                        cursor_hidden = True
-                    except Exception:
-                        pass
-            elif op == "cursor_show":
-                if cursor_hidden:
-                    try:
-                        _cursor_show_count(1)
-                        cursor_hidden = False
-                    except Exception:
-                        pass
             elif op == "ping":
                 print(json.dumps({"ok": True, "pong": True}), flush=True)
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"ok": False, "error": str(e)}), flush=True)
 
-    if cursor_hidden:
-        try:
-            _cursor_show_count(1)
-        except Exception:
-            pass
+    backend.release_all()
     return 0
 
 
