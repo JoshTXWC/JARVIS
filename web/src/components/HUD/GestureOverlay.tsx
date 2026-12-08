@@ -72,10 +72,21 @@ function isFingerFolded(
 
 function handLabel(
   landmarks: Array<{ x: number; y: number; z: number }>,
-  pinchActivate = 0.28,
+  pinchActivate = 0.2,
 ): "pinch" | "fist" | "open" {
-  if (landmarks.length >= 21 && normalizedPinch(landmarks) <= pinchActivate) {
-    return "pinch";
+  // Match desktop click: require a real tip pinch, not a casual point.
+  if (landmarks.length >= 21) {
+    const size = Math.max(
+      1e-4,
+      Math.hypot(landmarks[0].x - landmarks[9].x, landmarks[0].y - landmarks[9].y),
+    );
+    const tipDist =
+      Math.hypot(landmarks[8].x - landmarks[4].x, landmarks[8].y - landmarks[4].y) / size;
+    const thumbToMcp =
+      Math.hypot(landmarks[4].x - landmarks[5].x, landmarks[4].y - landmarks[5].y) / size;
+    if (tipDist <= pinchActivate && tipDist <= thumbToMcp * 0.98) {
+      return "pinch";
+    }
   }
   const fist =
     isFingerFolded(landmarks, 8, 5) &&
@@ -122,7 +133,7 @@ function drawHandNodes(
   }
 }
 
-export default function GestureOverlay() {
+export default function GestureOverlay({ headless = false }: { headless?: boolean }) {
   const enabled = useStore((s) => (s.gestureEnabled || s.desktopCalibrating) && !s.barehandsOpen);
   const showCam = useStore((s) => s.handsShowCam);
   const setHandsShowCam = useStore((s) => s.setHandsShowCam);
@@ -400,8 +411,10 @@ export default function GestureOverlay() {
                 displays: selected ? [selected] : layout.displays,
               },
               now,
-              videoW / videoH,
+              videoW,
+              videoH,
               desktopOverlayEnabledRef.current,
+              slots.secondary?.landmarks ?? null,
             );
             sendDesktopInput(output.ops);
             if (output.pause) setBarehandsPaused(true);
@@ -805,6 +818,19 @@ export default function GestureOverlay() {
   }
 
   if (!enabled) return null;
+
+  if (headless) {
+    return (
+      <video
+        ref={videoRef}
+        className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+        playsInline
+        muted
+        autoPlay
+        aria-hidden
+      />
+    );
+  }
 
   return (
     <>

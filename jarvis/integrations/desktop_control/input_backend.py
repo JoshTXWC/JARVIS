@@ -15,6 +15,7 @@ class InputBackend(Protocol):
     def click(self, button: MouseButton = "left") -> None: ...
     def scroll(self, dy: int, dx: int = 0) -> None: ...
     def key_combo(self, *vk_or_names: str) -> None: ...
+    def type_text(self, text: str, *, max_len: int = 2000) -> None: ...
     def release_all(self) -> None: ...
 
 
@@ -50,6 +51,10 @@ class MockInput:
 
     def key_combo(self, *vk_or_names: str) -> None:
         self.events.append(("keys", tuple(vk_or_names)))
+
+    def type_text(self, text: str, *, max_len: int = 2000) -> None:
+        clipped = (text or "")[:max_len]
+        self.events.append(("type_text", clipped))
 
     def release_all(self) -> None:
         for b in list(self.buttons_down):

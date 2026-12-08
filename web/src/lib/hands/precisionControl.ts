@@ -1,11 +1,11 @@
 import {
-  cameraToControl,
   cameraToDesktop,
   clamp,
   clamp01,
   controlToDesktop,
   desktopToUv,
   edgeProximity,
+  mirrorCameraX,
   type CalibrationRect,
   type Pt,
   type ScreenRect,
@@ -19,7 +19,7 @@ export type { Pt, ScreenRect };
 
 type Button = "left" | "right";
 export type InjectOp =
-  | { op: "move" | "win_grab" | "win_drag"; x: number; y: number }
+  | { op: "move" | "win_grab" | "win_drag"; x: number; y: number; u: number; v: number }
   | { op: "down" | "up" | "click"; button: Button }
   | { op: "scroll"; dx: number; dy: number }
   | { op: "shortcut"; action: string }
@@ -62,8 +62,8 @@ type Pinch = {
 };
 type PoseHold = { since: number; wrist: Pt };
 
-const RELEASE_CONFIRM_MS = 32;
-const RELEASE_BLEND_MS = 125;
+const RELEASE_CONFIRM_MS = 0;
+const RELEASE_BLEND_MS = 80;
 const TRACKING_GAP_MS = 250;
 const MODE_HOLD_MS = 140;
 const MENU_TIMEOUT_MS = 18000;
@@ -83,6 +83,37 @@ export function handSize(lm: Landmarks, aspect = 1): number {
 
 export function normalizedPinch(lm: Landmarks, aspect = 1): number {
   return dist(lm[8], lm[4], aspect) / handSize(lm, aspect);
+}
+
+/** True thumb↔index tip pinch — not a casual point with the thumb nearby. */
+export function isTipPinch(
+  lm: Landmarks,
+  tipIdx: number,
+  aspect: number,
+  close: number,
+): boolean {
+  if (lm.length < 21) return false;
+  const size = handSize(lm, aspect);
+  const tipDist = dist(lm[tipIdx], lm[4], aspect) / size;
+  if (tipDist > close) return false;
+  // Thumb must be reaching the fingertip, not resting near the palm / MCP.
+  const thumbToMcp = dist(lm[4], lm[5], aspect) / size;
+  if (tipDist > thumbToMcp * 0.98) return false;
+  return true;
+}
+
+/** Open palm: all four fingers extended, thumb away from the palm. */
+export function isOpenPalm(lm: Landmarks, aspect = 1, minSpread = 0.45): boolean {
+  if (lm.length < 21) return false;
+  const size = handSize(lm, aspect);
+  const indexUp = !folded(lm, 8, 6, aspect);
+  const middleUp = !folded(lm, 12, 10, aspect);
+  const ringUp = !folded(lm, 16, 14, aspect);
+  const pinkyUp = !folded(lm, 20, 18, aspect);
+  if (!(indexUp && middleUp && ringUp && pinkyUp)) return false;
+  const index = dist(lm[8], lm[4], aspect) / size;
+  const middle = dist(lm[12], lm[4], aspect) / size;
+  return index > 0.4 && middle > 0.4 && dist(lm[4], lm[5], aspect) / size > minSpread;
 }
 
 /** @deprecated Prefer cameraToDesktop. */
@@ -127,6 +158,7 @@ export class PrecisionController {
   private fistHold: PoseHold | null = null;
   private windowGrab: { target: Pt; anchor: Pt } | null = null;
   private releaseBlend: { cursor: Pt; since: number } | null = null;
+  private space: DesktopTarget | null = null;
 
   configure(partial: Partial<TrackingQualitySettings>) {
     this.settings = { ...this.settings, ...partial };
@@ -154,16 +186,37 @@ export class PrecisionController {
     return ops;
   }
 
+  /** Virtual-desktop UV so the OS maps the fingertip in its own pixel space. */
+  private pointUv(cursor: Pt): { x: number; y: number; u: number; v: number } {
+    const x = Math.round(cursor.x);
+    const y = Math.round(cursor.y);
+    const t = this.space;
+    if (!t) return { x, y, u: 0, v: 0 };
+    const local = desktopToUv(cursor, t.overlay);
+    return { x, y, u: local.x, v: local.y };
+  }
+
   private move(ops: InjectOp[], cursor: Pt, force = false) {
     if (!force && samePoint(this.lastSent, cursor)) return;
-    ops.push({ op: "move", x: Math.round(cursor.x), y: Math.round(cursor.y) });
+    ops.push({ op: "move", ...this.pointUv(cursor) });
     this.lastSent = cursor;
   }
 
   frame(
-    lm: Landmarks | null, target: DesktopTarget, now: number, aspect = 1, menuEnabled = true,
+    lm: Landmarks | null,
+    target: DesktopTarget,
+    now: number,
+    videoW = 1280,
+    videoH = 720,
+    menuEnabled = true,
+    secondary: Landmarks | null = null,
   ): FrameResult {
     const ops: InjectOp[] = [];
+    this.space = target;
+    const aspect = videoW / Math.max(1, videoH);
+    // Index tip across the full camera frame → full desktop. No crop, no cover.
+    const tipToDesktop = (nx: number, ny: number) =>
+      controlToDesktop(mirrorCameraX(nx), clamp01(ny), target.overlay);
     const result = (phase: CursorPhase, hold = 0, approach = 0, pause = false): FrameResult => {
       const uv = this.cursor && desktopToUv(this.cursor, target.overlay);
       return {
@@ -181,12 +234,8 @@ export class PrecisionController {
     this.lastMs = now;
 
     const s = this.settings;
-    const uv = cameraToControl(lm[8].x, lm[8].y, s.calibration, s);
+    const uv = { x: mirrorCameraX(lm[8].x), y: clamp01(lm[8].y) };
     const edge = Math.max(edgeProximity(lm[8].x, lm[8].y, 0.09), edgeProximity(lm[0].x, lm[0].y, 0.06));
-    if (this.priorUv && dist(uv, this.priorUv) > s.maxUvJump && edge > 0.4) {
-      ops.push(...this.reset());
-      return result("lost");
-    }
     this.priorUv = uv;
     if (this.menu && (!menuEnabled || !s.palmMenuHoldMs || now - this.menu.lastActive > MENU_TIMEOUT_MS)) {
       this.menu = null;
@@ -194,8 +243,8 @@ export class PrecisionController {
       this.canAct = false;
     }
 
-    const raw = controlToDesktop(uv.x, uv.y, target.area);
-    const anchor = cameraToDesktop(lm[9].x, lm[9].y, target.area, s.calibration, s);
+    const raw = tipToDesktop(lm[8].x, lm[8].y);
+    const anchor = tipToDesktop(lm[9].x, lm[9].y);
     const confine = (p: Pt) => clampToRect(p, nearestDisplay(p, target.displays));
     const freeze = () => {
       this.cursor ??= confine(raw);
@@ -221,12 +270,15 @@ export class PrecisionController {
     const pinkyUp = !folded(lm, 20, 18, aspect);
     const fist = !indexUp && !middleUp && !ringUp && !pinkyUp;
     const twoFingers = indexUp && middleUp && !ringUp && !pinkyUp && index > release && middle > release;
-    const palm = indexUp && middleUp && ringUp && pinkyUp && index > approach && middle > approach &&
-      dist(lm[4], lm[5], aspect) / size > 0.45;
+    const palm = isOpenPalm(lm, aspect);
+    const otherPalm = !!(secondary && secondary.length >= 21 && isOpenPalm(secondary, aspect));
+    // Desktop actions menu: both hands open, held still — never a single-finger point.
+    const dualPalm = palm && otherPalm;
     const actionable = edge < 0.85;
-    if (!palm) this.palmArmed = true;
-    const indexPinch = index <= close && index <= middle &&
-      (!fist || (dist(lm[4], lm[0], aspect) > size * 0.82 && dist(lm[4], lm[5], aspect) > size * 0.23));
+    if (!dualPalm) this.palmArmed = true;
+    // Click = pinch only. Pointing (index up, thumb away) never starts a click.
+    const indexPinch = indexUp && index <= middle && isTipPinch(lm, 8, aspect, close);
+    const middlePinch = indexUp && !indexPinch && isTipPinch(lm, 12, aspect, close);
 
     if (this.pinch) {
       const pinch = this.pinch;
@@ -285,7 +337,7 @@ export class PrecisionController {
       if (fist) {
         const previous = this.cursor;
         const pos = moveDrag(this.windowGrab);
-        if (!samePoint(previous, pos)) ops.push({ op: "win_drag", ...pos });
+        if (!samePoint(previous, pos)) ops.push({ op: "win_drag", ...this.pointUv(pos) });
         return result("fist", 1);
       }
       ops.push({ op: "win_drop" });
@@ -325,7 +377,7 @@ export class PrecisionController {
       const hold = clamp01((now - this.fistHold.since) / 300);
       if (hold >= 1) {
         this.windowGrab = { target: this.cursor, anchor };
-        ops.push({ op: "win_grab", x: Math.round(this.cursor.x), y: Math.round(this.cursor.y) });
+        ops.push({ op: "win_grab", ...this.pointUv(this.cursor) });
       }
       this.menuHold = null;
       return result("fist", hold);
@@ -334,7 +386,7 @@ export class PrecisionController {
 
     if (actionable && this.canAct && this.cursor) {
       const button = indexPinch ? "left"
-        : !this.menu && indexUp && middle <= close ? "right" : null;
+        : !this.menu && middlePinch ? "right" : null;
       if (button) {
         this.releaseBlend = null;
         this.pinch = { button, since: now, target: this.cursor, anchor, openSince: null, dragging: false };
@@ -344,12 +396,20 @@ export class PrecisionController {
       }
     }
 
-    if (index > release && middle > release && indexUp) this.canAct = true;
-    const closing = !palm && (index <= approach || (indexUp && middle <= close + 0.08));
-    if (fist || !indexUp || closing || (twoFingers && !this.menu)) {
+    // Only re-arm clicks after the hand clearly opens out of a pinch.
+    if (index > release && middle > release && indexUp && !isTipPinch(lm, 8, aspect, approach)) {
+      this.canAct = true;
+    }
+    // Pointing moves the cursor. Fists / scroll / a locked tip-pinch do not.
+    if (fist || !indexUp || (twoFingers && !this.menu)) {
       this.menuHold = null;
-      return result(closing && !fist && this.cursor ? "approach" : "ready", 0,
-        clamp01((approach - index) / (approach - close)));
+      return result("ready");
+    }
+    if (indexPinch || middlePinch) {
+      // canAct was false — show approach, do not click on point alone.
+      this.menuHold = null;
+      return result(this.cursor ? "approach" : "ready", 0,
+        clamp01((approach - index) / Math.max(1e-6, approach - close)));
     }
 
     // Low-speed smoothing keeps small targets steady. The filter never follows
@@ -378,20 +438,24 @@ export class PrecisionController {
       return result("releasing");
     }
 
-    if (palm && this.palmArmed && actionable && menuEnabled && s.palmMenuHoldMs > 0) {
-      if (!this.menuHold || dist(this.menuHold.wrist, lm[0], aspect) > size * 0.22) {
+    if (dualPalm && this.palmArmed && menuEnabled && s.palmMenuHoldMs > 0) {
+      // Both palms must stay open; large wrist motion restarts the 3s hold.
+      if (!this.menuHold || dist(this.menuHold.wrist, lm[0], aspect) > size * 0.28) {
         this.menuHold = { since: now, wrist: lm[0] };
       }
       const hold = clamp01((now - this.menuHold.since) / s.palmMenuHoldMs);
       if (hold >= 1) {
-        this.menu = new DesktopMenu(nearestDisplay(this.cursor, target.displays), now);
+        const anchorPt = this.cursor ?? confine(raw);
+        this.cursor = anchorPt;
+        this.menu = new DesktopMenu(nearestDisplay(anchorPt, target.displays), now);
         this.menuHold = null;
-        this.menuMovement = this.cursor;
+        this.menuMovement = anchorPt;
         this.palmArmed = false;
         this.canAct = false;
+        this.lastSent = null;
         return result("menu");
       }
-      this.move(ops, this.cursor);
+      // No cursor motion while charging the dual-palm menu.
       return result("menu_ready", hold);
     }
 

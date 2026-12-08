@@ -239,7 +239,7 @@ export default function TrackingPrecisionPanel() {
               onClick={() => patch({ fistWindowDrag: !s.fistWindowDrag })}
             />
             <Seg
-              label="Open-palm menu"
+              label="Both-palms menu"
               active={s.palmMenuHoldMs > 0}
               onClick={() => patch({ palmMenuHoldMs: s.palmMenuHoldMs ? 0 : DEFAULT_TRACKING.palmMenuHoldMs })}
             />

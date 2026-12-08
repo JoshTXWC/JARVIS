@@ -1,14 +1,12 @@
 /**
- * J.A.R.V.I.S. — Electron shell.
+ * J.A.R.V.I.S. — Electron shell (BareHands Desktop).
  *
- * Background-resident: closing the window hides to the tray instead of
- * quitting. The renderer keeps running, so the mic and wake-word loop
- * survive across show/hide cycles. Single visual mode: 1600x1000 frameless
- * workstation HUD.
+ * Two interactive surfaces plus a click-through hands viz overlay:
+ *   • Settings window — BareHands + dictation prefs (hide-to-tray)
+ *   • Float window — always-on-top draggable orb + mic for OS dictation
+ *   • Desktop overlay — skeleton / cursor feedback (click-through)
  *
- * Global hotkey CommandOrControl+Shift+Space toggles visibility. Wake-word
- * detection in the renderer ALSO opens the window (via IPC) so the user
- * can speak from anywhere.
+ * Global hotkey CommandOrControl+Shift+Space toggles the settings window.
  */
 const { app, BrowserWindow, Menu, Tray, globalShortcut, ipcMain, nativeImage, screen, session, shell, powerMonitor, powerSaveBlocker } = require("electron");
 const path = require("path");
@@ -29,22 +27,22 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 const TRAY_ICON_PATH = path.resolve(PROJECT_ROOT, "web", "public", "favicon.png");
 const TRAY_ICON_FALLBACK_SVG = path.resolve(PROJECT_ROOT, "web", "public", "favicon.svg");
 
-const FULL_W = 1600;
-const FULL_H = 1000;
-const CHAT_W = 960;
-const CHAT_H = 720;
+const SETTINGS_W = 440;
+const SETTINGS_H = 720;
+const FLOAT_W = 280;
+const FLOAT_H = 280;
 
 let mainWindow = null;
+let floatWindow = null;
 let overlayWindow = null;
 let backend = null;
 let tray = null;
 let isQuiting = false;
 let overlayWanted = false;
+let floatWanted = true;
 let handsPowerBlockerId = null;
 let injectProc = null;
 let injectArmed = false;
-/** "hud" = fullscreen orb background · "chat" = compact chat-only window */
-let windowMode = "hud";
 let injectWatchdog = null;
 let lastHandsFrameAt = 0;
 let gestureInputHeld = false;
@@ -124,45 +122,11 @@ function pickTrayIcon() {
   return nativeImage.createEmpty();
 }
 
-function applyWindowMode(mode) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  const next = mode === "chat" ? "chat" : "hud";
-  windowMode = next;
-  try {
-    if (next === "chat") {
-      if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-      if (mainWindow.isMaximized()) mainWindow.unmaximize();
-      const bounds = centeredOnPrimary(CHAT_W, CHAT_H);
-      // Chat-only can be smaller than the HUD minimum.
-      try { mainWindow.setMinimumSize(720, 520); } catch { /* noop */ }
-      mainWindow.setBounds(bounds, false);
-      saveStoredBounds({ chat: bounds, mode: "chat" });
-    } else {
-      try { mainWindow.setMinimumSize(1024, 700); } catch { /* noop */ }
-      const display = screen.getPrimaryDisplay();
-      mainWindow.setBounds({
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.workAreaSize.width,
-        height: display.workAreaSize.height,
-      }, false);
-      if (!mainWindow.isFullScreen()) mainWindow.setFullScreen(true);
-      saveStoredBounds({ mode: "hud" });
-    }
-  } catch (e) {
-    console.warn("[electron] applyWindowMode failed", e);
-  }
-}
-
 function showWindow() {
   if (!mainWindow) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   try {
-    if (windowMode === "hud") {
-      if (!mainWindow.isFullScreen()) mainWindow.setFullScreen(true);
-    } else if (mainWindow.isFullScreen()) {
-      mainWindow.setFullScreen(false);
-    }
+    if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
   } catch { /* noop */ }
   mainWindow.show();
   mainWindow.focus();
@@ -187,15 +151,24 @@ function toggleVisibility() {
 function rebuildTrayMenu() {
   if (!tray) return;
   const isVisible = mainWindow ? mainWindow.isVisible() : false;
+  const floatVisible = floatWindow && !floatWindow.isDestroyed() && floatWindow.isVisible();
   const menu = Menu.buildFromTemplate([
     {
-      label: isVisible ? "Hide JARVIS" : "Show JARVIS",
+      label: isVisible ? "Hide settings" : "Show settings",
       click: () => (isVisible ? hideWindow() : showWindow()),
+    },
+    {
+      label: floatVisible ? "Hide orb" : "Show orb",
+      click: () => (floatVisible ? hideFloatWindow() : showFloatWindow()),
     },
     { type: "separator" },
     {
-      label: "Toggle visibility (Ctrl+Shift+Space)",
+      label: "Toggle settings (Ctrl+Shift+Space)",
       click: () => toggleVisibility(),
+    },
+    {
+      label: "Toggle dictation mic (Ctrl+Shift+Alt+D)",
+      click: () => desktopAction("toggle-dictation"),
     },
     ...(process.platform === "win32" ? [
       {
@@ -220,7 +193,7 @@ function rebuildTrayMenu() {
 function createTray() {
   try {
     tray = new Tray(pickTrayIcon());
-    tray.setToolTip("J.A.R.V.I.S.");
+    tray.setToolTip("JARVIS BareHands");
     tray.on("click", () => toggleVisibility());
     tray.on("double-click", () => showWindow());
     rebuildTrayMenu();
@@ -312,16 +285,23 @@ function saveStoredBounds(patch) {
 }
 
 function persistCurrentBounds() {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
   try {
     const b = mainWindow.getBounds();
-    saveStoredBounds({ full: b });
+    saveStoredBounds({ settings: b });
+  } catch { /* noop */ }
+}
+
+function persistFloatBounds() {
+  if (!floatWindow || floatWindow.isDestroyed()) return;
+  try {
+    saveStoredBounds({ float: floatWindow.getBounds() });
   } catch { /* noop */ }
 }
 
 /** Center a sized window on the primary work area. */
-function centeredOnPrimary(width = FULL_W, height = FULL_H, minW = 720, minH = 520) {
+function centeredOnPrimary(width = SETTINGS_W, height = SETTINGS_H, minW = 360, minH = 480) {
   const a = screen.getPrimaryDisplay().workArea;
   const w = Math.min(Math.max(width, minW), a.width);
   const h = Math.min(Math.max(height, minH), a.height);
@@ -338,9 +318,9 @@ function centeredOnPrimary(width = FULL_W, height = FULL_H, minW = 720, minH = 5
  * A 1px intersection is not enough — require a visible title-bar region,
  * then clamp into the best work area (fixes DPI / monitor-change restores).
  */
-function clampBoundsToDisplays(b) {
-  const width = Math.max(1024, b.width || FULL_W);
-  const height = Math.max(700, b.height || FULL_H);
+function clampBoundsToDisplays(b, fallbackW = SETTINGS_W, fallbackH = SETTINGS_H) {
+  const width = Math.max(280, b.width || fallbackW);
+  const height = Math.max(160, b.height || fallbackH);
   const x = Number.isFinite(b.x) ? b.x : 0;
   const y = Number.isFinite(b.y) ? b.y : 0;
 
@@ -360,10 +340,10 @@ function clampBoundsToDisplays(b) {
     }
   }
 
-  const minVisibleW = Math.min(280, width);
-  const minVisibleH = Math.min(120, height);
+  const minVisibleW = Math.min(120, width);
+  const minVisibleH = Math.min(80, height);
   if (!best || bestArea < minVisibleW * minVisibleH) {
-    return centeredOnPrimary(width, height);
+    return centeredOnPrimary(width, height, 120, 80);
   }
 
   let w = Math.min(width, best.width);
@@ -379,12 +359,31 @@ function clampBoundsToDisplays(b) {
 
 function pickInitialBounds() {
   const store = loadStoredBounds();
-  // Prefer the flat "full" key; also accept a legacy top-level bounds object
-  // that has width/height directly (older single-mode saves).
-  const saved = store.full && store.full.width ? store.full
-    : (store.width ? store : null);
-  if (!saved) return centeredOnPrimary();
-  return clampBoundsToDisplays(saved);
+  const saved = store.settings && store.settings.width ? store.settings
+    : (store.full && store.full.width ? null : null);
+  if (!saved) return centeredOnPrimary(SETTINGS_W, SETTINGS_H);
+  // Ignore legacy fullscreen HUD saves — force compact settings size.
+  if (saved.width >= 1000 || saved.height >= 800) {
+    return centeredOnPrimary(SETTINGS_W, SETTINGS_H);
+  }
+  return clampBoundsToDisplays(saved, SETTINGS_W, SETTINGS_H);
+}
+
+function pickFloatBounds() {
+  const store = loadStoredBounds();
+  const saved = store.float && store.float.width ? store.float : null;
+  if (saved) return clampBoundsToDisplays(
+    { ...saved, width: FLOAT_W, height: FLOAT_H },
+    FLOAT_W,
+    FLOAT_H,
+  );
+  const a = screen.getPrimaryDisplay().workArea;
+  return {
+    width: FLOAT_W,
+    height: FLOAT_H,
+    x: a.x + a.width - FLOAT_W - 28,
+    y: a.y + a.height - FLOAT_H - 48,
+  };
 }
 
 function ensureMainWindowOnScreen() {
@@ -392,7 +391,7 @@ function ensureMainWindowOnScreen() {
   if (mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
   try {
     const cur = mainWindow.getBounds();
-    const next = clampBoundsToDisplays(cur);
+    const next = clampBoundsToDisplays(cur, SETTINGS_W, SETTINGS_H);
     if (
       next.x !== cur.x ||
       next.y !== cur.y ||
@@ -400,8 +399,8 @@ function ensureMainWindowOnScreen() {
       next.height !== cur.height
     ) {
       mainWindow.setBounds(next, false);
-      saveStoredBounds({ full: next });
-      console.log("[electron] repositioned window on-screen", next);
+      saveStoredBounds({ settings: next });
+      console.log("[electron] repositioned settings on-screen", next);
     }
   } catch (e) {
     console.warn("[electron] ensureMainWindowOnScreen failed", e);
@@ -409,25 +408,20 @@ function ensureMainWindowOnScreen() {
 }
 
 function createWindow() {
-  const display = screen.getPrimaryDisplay();
-  const { width, height } = display.workAreaSize;
+  const bounds = pickInitialBounds();
   mainWindow = new BrowserWindow({
-    width,
-    height,
-    x: display.bounds.x,
-    y: display.bounds.y,
-    minWidth: 1024,
-    minHeight: 700,
+    ...bounds,
+    minWidth: 380,
+    minHeight: 520,
     backgroundColor: "#080D14",
     show: false,
     frame: false,
     transparent: false,
-    fullscreen: true,
-    simpleFullscreen: process.platform === "darwin",
+    fullscreen: false,
     titleBarStyle: "hidden",
     autoHideMenuBar: true,
     resizable: true,
-    maximizable: true,
+    maximizable: false,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -442,22 +436,11 @@ function createWindow() {
   } catch { /* older Electron */ }
 
   mainWindow.once("ready-to-show", () => {
-    try { mainWindow.setFullScreen(true); } catch { /* noop */ }
     mainWindow.show();
     mainWindow.focus();
   });
 
-  // Stay fullscreen in HUD mode; chat mode stays a compact window.
-  mainWindow.on("show", () => {
-    try {
-      if (windowMode === "hud" && !mainWindow.isFullScreen()) {
-        mainWindow.setFullScreen(true);
-      }
-    } catch { /* noop */ }
-  });
-
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    // External https only via OS browser; never navigate the app shell away.
     if (/^https:\/\//i.test(url)) {
       shell.openExternal(url);
     }
@@ -494,8 +477,6 @@ function createWindow() {
   mainWindow.on("hide", rebuildTrayMenu);
   mainWindow.on("closed", () => { mainWindow = null; });
 
-  // Persist bounds — debounced via setTimeout to coalesce the rapid stream
-  // of `resize` / `move` events Windows fires during a drag.
   let saveTimer = null;
   const scheduleSave = () => {
     if (saveTimer) clearTimeout(saveTimer);
@@ -503,13 +484,99 @@ function createWindow() {
   };
   mainWindow.on("resize", scheduleSave);
   mainWindow.on("move", scheduleSave);
-  mainWindow.on("maximize", scheduleSave);
-  mainWindow.on("unmaximize", scheduleSave);
 
-  // HUD interaction: no OS context menu on right-click / long-press.
   mainWindow.webContents.on("context-menu", (e) => {
     e.preventDefault();
   });
+}
+
+function createFloatWindow() {
+  if (floatWindow && !floatWindow.isDestroyed()) return floatWindow;
+  const bounds = pickFloatBounds();
+  floatWindow = new BrowserWindow({
+    ...bounds,
+    width: FLOAT_W,
+    height: FLOAT_H,
+    minWidth: FLOAT_W,
+    minHeight: FLOAT_H,
+    maxWidth: FLOAT_W,
+    maxHeight: FLOAT_H,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: true,
+    hasShadow: false,
+    show: false,
+    alwaysOnTop: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+      preload: path.join(__dirname, "preload.cjs"),
+    },
+  });
+
+  try {
+    floatWindow.setAlwaysOnTop(true, "screen-saver", 1);
+  } catch {
+    floatWindow.setAlwaysOnTop(true);
+  }
+  try {
+    floatWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch { /* noop */ }
+  ensureWindowCapturable(floatWindow);
+
+  floatWindow.once("ready-to-show", () => {
+    if (!floatWanted || !floatWindow || floatWindow.isDestroyed()) return;
+    floatWindow.showInactive();
+    ensureWindowCapturable(floatWindow);
+  });
+
+  floatWindow.on("close", (e) => {
+    if (!isQuiting) {
+      e.preventDefault();
+      hideFloatWindow();
+    }
+  });
+  floatWindow.on("show", rebuildTrayMenu);
+  floatWindow.on("hide", rebuildTrayMenu);
+  floatWindow.on("closed", () => { floatWindow = null; });
+
+  let saveTimer = null;
+  floatWindow.on("move", () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { saveTimer = null; persistFloatBounds(); }, 250);
+  });
+
+  floatWindow.webContents.on("will-navigate", (e, url) => {
+    if (!url.startsWith(BACKEND_URL)) e.preventDefault();
+  });
+  floatWindow.webContents.on("context-menu", (e) => e.preventDefault());
+
+  return floatWindow;
+}
+
+function showFloatWindow() {
+  floatWanted = true;
+  const win = createFloatWindow();
+  if (!win.webContents.getURL()) {
+    // URL set in loadFloat after backend is up.
+  }
+  if (!win.isVisible()) win.showInactive();
+  try { win.setAlwaysOnTop(true, "screen-saver", 1); } catch { win.setAlwaysOnTop(true); }
+  rebuildTrayMenu();
+}
+
+function hideFloatWindow() {
+  floatWanted = false;
+  if (floatWindow && !floatWindow.isDestroyed()) floatWindow.hide();
+  rebuildTrayMenu();
 }
 
 async function loadApp() {
@@ -538,7 +605,21 @@ async function loadApp() {
   } catch (e) {
     console.warn("[electron] clearCache failed", e);
   }
-  mainWindow.loadURL(`${BACKEND_URL}/?_=${Date.now()}`);
+  const stamp = Date.now();
+  mainWindow.loadURL(`${BACKEND_URL}/?surface=settings&_=${stamp}`);
+  createFloatWindow();
+  if (floatWindow && !floatWindow.isDestroyed()) {
+    floatWindow.loadURL(`${BACKEND_URL}/?surface=float&_=${stamp}`);
+    if (floatWanted) {
+      floatWindow.once("ready-to-show", () => {
+        if (floatWanted && floatWindow && !floatWindow.isDestroyed()) {
+          floatWindow.showInactive();
+        }
+      });
+      // If already loaded from a prior session path, show now.
+      if (!floatWindow.webContents.isLoading()) floatWindow.showInactive();
+    }
+  }
 }
 
 // ── IPC ───────────────────────────────────────────────────────────────────
@@ -577,37 +658,107 @@ function overlayHtmlCandidates() {
   ];
 }
 
+/**
+ * Transparent Electron windows set WS_EX_NOREDIRECTIONBITMAP on Windows, so
+ * Desktop Duplication / Win+G / many OBS modes never see them. Use an opaque
+ * black HWND + color-key (#000000) instead: landmarks stay visible and capturable,
+ * black clears punch through to the desktop.
+ */
+function ensureOverlayCapturable(win) {
+  if (!win || win.isDestroyed()) return;
+  try { win.setContentProtection(false); } catch { /* noop */ }
+  if (process.platform !== "win32") return;
+  try {
+    const buf = win.getNativeWindowHandle();
+    if (!buf || !buf.length) return;
+    const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+    // Write a tiny script so here-strings / newlines stay intact.
+    const scriptPath = path.join(require("os").tmpdir(), "jarvis-overlay-capture.ps1");
+    const ps = [
+      "Add-Type -TypeDefinition @'",
+      "using System;",
+      "using System.Runtime.InteropServices;",
+      "public class JarvisOverlayWin {",
+      "  [DllImport(\"user32.dll\")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);",
+      "  [DllImport(\"user32.dll\")] public static extern int GetWindowLong(IntPtr h, int n);",
+      "  [DllImport(\"user32.dll\")] public static extern int SetWindowLong(IntPtr h, int n, int v);",
+      "  [DllImport(\"user32.dll\")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);",
+      "}",
+      "'@",
+      `$h = [IntPtr]${hwnd}`,
+      "[void][JarvisOverlayWin]::SetWindowDisplayAffinity($h, 0)",
+      "$ex = [JarvisOverlayWin]::GetWindowLong($h, -20)",
+      "$ex = $ex -bor 0x00080000 -bor 0x00000020 -bor 0x00000080 -bor 0x08000000",
+      "[void][JarvisOverlayWin]::SetWindowLong($h, -20, $ex)",
+      "[void][JarvisOverlayWin]::SetLayeredWindowAttributes($h, 0, 0, 1)",
+    ].join("\n");
+    fs.writeFileSync(scriptPath, ps, "utf8");
+    spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
+      windowsHide: true,
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  } catch (e) {
+    console.warn("[electron] ensureOverlayCapturable", e);
+  }
+}
+
+function ensureWindowCapturable(win) {
+  if (!win || win.isDestroyed()) return;
+  try { win.setContentProtection(false); } catch { /* noop */ }
+  if (process.platform !== "win32") return;
+  try {
+    const buf = win.getNativeWindowHandle();
+    if (!buf || !buf.length) return;
+    const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
+    const ps = [
+      "Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;",
+      "public class JarvisCap{[DllImport(\"user32.dll\")]public static extern bool SetWindowDisplayAffinity(IntPtr h,uint a);}'",
+      `;[void][JarvisCap]::SetWindowDisplayAffinity([IntPtr]${hwnd},0)`,
+    ].join("");
+    spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
+      windowsHide: true,
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+  } catch (e) {
+    console.warn("[electron] ensureWindowCapturable", e);
+  }
+}
+
 function createOverlayWindow() {
   if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
   const bounds = virtualDisplayBounds();
+  // Opaque HWND (not Electron transparent) so Windows includes it in screen capture.
+  // Pure black is color-keyed out after show — only landmark pixels remain.
   overlayWindow = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
     width: Math.max(100, bounds.width),
     height: Math.max(100, bounds.height),
     frame: false,
-    transparent: true,
-    backgroundColor: "#00000000",
+    transparent: false,
+    backgroundColor: "#000000",
     resizable: false,
     movable: false,
     maximizable: false,
     minimizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    // focusable:true — Windows often fails to paint transparent always-on-top
-    // windows that are created focusable:false.
     focusable: true,
     hasShadow: false,
     show: false,
     alwaysOnTop: true,
     fullscreen: false,
     simpleFullscreen: false,
+    paintWhenInitiallyHidden: true,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       preload: path.join(__dirname, "overlay-preload.cjs"),
       backgroundThrottling: false,
+      offscreen: false,
     },
   });
 
@@ -622,6 +773,7 @@ function createOverlayWindow() {
       overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     } catch { /* noop */ }
     overlayWindow.setIgnoreMouseEvents(true);
+    ensureOverlayCapturable(overlayWindow);
   };
   applyTopmost();
 
@@ -630,7 +782,10 @@ function createOverlayWindow() {
     try { overlayWindow.setBounds(virtualDisplayBounds()); } catch { /* noop */ }
     applyTopmost();
     overlayWindow.showInactive();
-    console.log("[electron] desktop hands overlay ready", overlayWindow.getBounds());
+    // Color-key after the HWND exists and is visible.
+    setTimeout(() => ensureOverlayCapturable(overlayWindow), 50);
+    setTimeout(() => ensureOverlayCapturable(overlayWindow), 400);
+    console.log("[electron] desktop hands overlay ready (capture-friendly)", overlayWindow.getBounds());
   });
 
   overlayWindow.webContents.on("did-finish-load", sendOverlayMeta);
@@ -657,6 +812,8 @@ function openDesktopOverlay() {
     // Show now; ready-to-show also shows after first load.
     win.showInactive();
   }
+  ensureOverlayCapturable(win);
+  setTimeout(() => ensureOverlayCapturable(win), 100);
   try {
     win.setAlwaysOnTop(true, "screen-saver", 1);
   } catch {
@@ -739,11 +896,23 @@ function armDesktop() {
   }, 100);
 }
 
+function isAppFrame(event) {
+  const url = event?.senderFrame?.url || "";
+  return typeof url === "string" && url.startsWith(BACKEND_URL + "/");
+}
+
 function inputFromHud(event) {
   return mainWindow && !mainWindow.isDestroyed() &&
     event.sender === mainWindow.webContents &&
     event.senderFrame === mainWindow.webContents.mainFrame &&
-    event.senderFrame.url.startsWith(BACKEND_URL + "/");
+    isAppFrame(event);
+}
+
+function inputFromAppSurface(event) {
+  if (!isAppFrame(event) || event.senderFrame !== event.sender.mainFrame) return false;
+  if (mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) return true;
+  if (floatWindow && !floatWindow.isDestroyed() && event.sender === floatWindow.webContents) return true;
+  return false;
 }
 
 function sendInjectFrame(payload) {
@@ -754,7 +923,21 @@ function sendInjectFrame(payload) {
   for (const op of ops) {
     if (!op || typeof op !== "object") continue;
     if (["move", "win_grab", "win_drag"].includes(op.op)) {
-      if (!Number.isInteger(op.x) || !Number.isInteger(op.y)) continue;
+      const hasUv = Number.isFinite(op.u) && Number.isFinite(op.v);
+      if (hasUv) {
+        const u = Math.max(0, Math.min(1, op.u));
+        const v = Math.max(0, Math.min(1, op.v));
+        if (op.op === "move") {
+          writeInjectRaw({ op: "move_norm", u, v });
+        } else if (op.op === "win_grab") {
+          const handle = overlayWindow?.getNativeWindowHandle();
+          const hwnd = handle?.length === 8 ? handle.readBigUInt64LE().toString() : handle?.readUInt32LE().toString();
+          writeInjectRaw({ op: "win_grab_norm", u, v, overlay_hwnd: hwnd });
+          gestureInputHeld = true;
+        } else {
+          writeInjectRaw({ op: "win_drag_norm", u, v });
+        }
+      } else if (Number.isInteger(op.x) && Number.isInteger(op.y)) {
       const point = screen.dipToScreenPoint({ x: op.x, y: op.y });
       if (op.op === "win_grab") {
         const handle = overlayWindow?.getNativeWindowHandle();
@@ -764,6 +947,7 @@ function sendInjectFrame(payload) {
       } else {
         writeInjectRaw({ op: op.op, ...point });
       }
+      }
     } else if (["click", "down", "up"].includes(op.op) && ["left", "right"].includes(op.button)) {
       if (op.op !== "click") gestureInputHeld = op.op === "down";
       writeInjectRaw({ op: op.op, button: op.button });
@@ -771,6 +955,9 @@ function sendInjectFrame(payload) {
       writeInjectRaw({ op: "scroll", dx: op.dx, dy: op.dy });
     } else if (op.op === "shortcut" && typeof op.action === "string" && op.action.length <= 24) {
       writeInjectRaw({ op: "shortcut", action: op.action });
+    } else if (op.op === "type_text" && typeof op.text === "string") {
+      const text = op.text.slice(0, 2000);
+      if (text) writeInjectRaw({ op: "type_text", text });
     } else if (op.op === "release" || op.op === "win_drop") {
       gestureInputHeld = false;
       writeInjectRaw({ op: op.op });
@@ -778,32 +965,67 @@ function sendInjectFrame(payload) {
   }
 }
 
-function desktopAction(action) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:desktop-overlay-action", { action });
+/** Type into the focused OS field — does not require BareHands armed. */
+function typeTextIntoFocus(text) {
+  if (typeof text !== "string") return;
+  const clipped = text.slice(0, 2000);
+  if (!clipped) return;
+  // Keep keystrokes out of the orb/settings windows.
+  try {
+    if (floatWindow && !floatWindow.isDestroyed() && floatWindow.isFocused()) floatWindow.blur();
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) mainWindow.blur();
+  } catch { /* noop */ }
+  if (!ensureInjectWorker()) {
+    console.warn("[electron] type-text: inject worker unavailable");
+    return;
   }
+  writeInjectRaw({ op: "type_text", text: clipped });
+}
+
+function broadcastToSurfaces(channel, payload) {
+  for (const win of [mainWindow, floatWindow]) {
+    if (win && !win.isDestroyed()) {
+      try { win.webContents.send(channel, payload); } catch { /* noop */ }
+    }
+  }
+}
+
+function desktopAction(action) {
+  broadcastToSurfaces("jarvis:desktop-overlay-action", { action });
 }
 
 function stopDesktopFromShell() {
   disarmDesktop();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("jarvis:desktop-emergency-stop");
-  }
+  broadcastToSurfaces("jarvis:desktop-emergency-stop");
 }
 
 function installIpc() {
-  ipcMain.on("jarvis:set-window-mode", (_e, payload) => {
-    const mode = payload?.mode === "chat" ? "chat" : "hud";
-    applyWindowMode(mode);
+  ipcMain.on("jarvis:set-window-mode", () => {
     showWindow();
   });
   ipcMain.on("jarvis:wake", () => {
-    // Renderer detected the wake word — bring the HUD forward.
     showWindow();
   });
   ipcMain.on("jarvis:show", () => showWindow());
   ipcMain.on("jarvis:hide", () => hideWindow());
   ipcMain.on("jarvis:toggle-visibility", () => toggleVisibility());
+  ipcMain.on("jarvis:float-show", () => showFloatWindow());
+  ipcMain.on("jarvis:float-hide", () => hideFloatWindow());
+  ipcMain.on("jarvis:float-blur", (event) => {
+    if (!inputFromAppSurface(event)) return;
+    if (floatWindow && !floatWindow.isDestroyed()) {
+      try { floatWindow.blur(); } catch { /* noop */ }
+    }
+  });
+  ipcMain.on("jarvis:dictation-toggle", (event) => {
+    if (!inputFromAppSurface(event)) return;
+    showFloatWindow();
+    desktopAction("toggle-dictation");
+  });
+  ipcMain.on("jarvis:type-text", (event, payload) => {
+    if (!inputFromAppSurface(event)) return;
+    typeTextIntoFocus(payload?.text);
+  });
 
   ipcMain.on("jarvis:desktop-overlay-open", () => openDesktopOverlay());
   ipcMain.on("jarvis:desktop-overlay-close", () => closeDesktopOverlay());
@@ -861,6 +1083,7 @@ function installShortcuts() {
       ["Control+Shift+Alt+Escape", stopDesktopFromShell],
       ["Control+Shift+Alt+P", () => desktopAction("toggle-pause")],
       ["Control+Shift+Alt+M", () => desktopAction("toggle-desktop")],
+      ["Control+Shift+Alt+D", () => desktopAction("toggle-dictation")],
     ];
     for (const [key, action] of shortcuts) {
       if (!globalShortcut.register(key, action)) console.warn("[electron] failed to register", key);
@@ -928,11 +1151,17 @@ app.on("will-quit", () => {
 app.on("before-quit", () => {
   isQuiting = true;
   persistCurrentBounds();
+  persistFloatBounds();
   stopInjectWorker();
   closeDesktopOverlay();
+  floatWanted = false;
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     try { overlayWindow.destroy(); } catch { /* ignore */ }
     overlayWindow = null;
+  }
+  if (floatWindow && !floatWindow.isDestroyed()) {
+    try { floatWindow.destroy(); } catch { /* ignore */ }
+    floatWindow = null;
   }
   if (backend) {
     try { backend.kill(); } catch { /* ignore */ }

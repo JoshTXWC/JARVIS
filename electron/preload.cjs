@@ -21,6 +21,11 @@ const ALLOWED_OUT = new Set([
   "jarvis:desktop-overlay-meta",
   "jarvis:desktop-input",
   "jarvis:desktop-inject-arm",
+  "jarvis:type-text",
+  "jarvis:float-show",
+  "jarvis:float-hide",
+  "jarvis:float-blur",
+  "jarvis:dictation-toggle",
 ]);
 
 const ALLOWED_INVOKE = new Set(["jarvis:desktop-layout"]);

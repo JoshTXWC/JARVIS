@@ -25,7 +25,7 @@
   };
   const state = {
     viz: "skeleton",
-    opacity: 0.9,
+    opacity: 1,
     mode: "—",
     gesture: "waiting",
     paused: false,
@@ -185,16 +185,23 @@
   }
 
   function draw() {
-    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    // Fill pure black each frame — Windows color-keys #000000 so only landmarks remain,
+    // and the opaque HWND stays visible to Desktop Duplication / screen recorders.
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
     if (state.paused || !state.tracking || (state.viz === "hidden" && !state.menu)) return;
     ctx.globalAlpha = state.opacity;
 
     if (!state.menu && state.viz === "skeleton" && state.hands.length) {
       for (const hand of state.hands) {
         const pts = hand.map(mapSkeletonPt);
-        ctx.strokeStyle = "rgba(34,211,238,0.5)";
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#22d3ee";
+        ctx.lineWidth = 3.5;
         ctx.lineCap = "round";
+        ctx.shadowColor = "#67e8f9";
+        ctx.shadowBlur = 8;
         for (const [a, b] of CONNECTIONS) {
           const A = pts[a];
           const B = pts[b];
@@ -204,12 +211,13 @@
           ctx.lineTo(B.x, B.y);
           ctx.stroke();
         }
+        ctx.shadowBlur = 0;
         for (let i = 0; i < pts.length; i++) {
           // Landmark 8 still drawn for skeleton fidelity; OS cursor uses separate UV.
           const tip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
           ctx.beginPath();
-          ctx.fillStyle = tip ? "rgba(224,242,254,0.85)" : "rgba(125,211,252,0.7)";
-          ctx.arc(pts[i].x, pts[i].y, tip ? 4 : 2.8, 0, Math.PI * 2);
+          ctx.fillStyle = tip ? "#f0f9ff" : "#7dd3fc";
+          ctx.arc(pts[i].x, pts[i].y, tip ? 5.5 : 3.5, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -217,6 +225,7 @@
 
     if (state.cursor) drawCursor(cursorPx(state.cursor));
     ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
   }
 
   function syncChip() {
@@ -226,7 +235,7 @@
     else gesture.textContent = state.tracking ? labels[state.gesture] || "Ready" : "Show your hand";
     signal.classList.toggle("active", !state.paused && state.tracking);
     hint.textContent = state.paused ? "Ctrl + Shift + Alt + P to resume" :
-      state.menuEnabled ? "Hold an open palm for actions · Ctrl + Shift + Alt + P to pause" :
+      state.menuEnabled ? "Both palms open 3s for actions · Ctrl + Shift + Alt + P to pause" :
       "Index pinch to click · Ctrl + Shift + Alt + P to pause";
   }
 

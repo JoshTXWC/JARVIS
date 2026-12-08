@@ -7,6 +7,7 @@ Protocol (one JSON object per line):
   {"op":"click","button":"left"}
   {"op":"scroll","dy":1,"dx":0}
   {"op":"shortcut","action":"copy"}
+  {"op":"type_text","text":"hello"}
   {"op":"release"}
   {"op":"win_grab","x":..,"y":..,"overlay_hwnd":".."}
   {"op":"win_drag","x":..,"y":..}
@@ -40,6 +41,18 @@ SHORTCUTS = {
     "page_down": ("page_down",),
     "keyboard": ("win", "ctrl", "o"),
 }
+
+
+def _uv_to_px(u: float, v: float) -> tuple[int, int]:
+    """Map a 0–1 desktop fraction into this process's virtual-screen pixels."""
+    uu = 0.0 if u < 0 else 1.0 if u > 1 else float(u)
+    vv = 0.0 if v < 0 else 1.0 if v > 1 else float(v)
+    if sys.platform != "win32":
+        return int(uu * 1919), int(vv * 1079)
+    from .input_win import _virtual_screen
+
+    x, y, w, h = _virtual_screen()
+    return int(x + uu * max(1, w - 1)), int(y + vv * max(1, h - 1))
 
 
 def _enable_per_monitor_dpi() -> None:
@@ -82,7 +95,10 @@ def main() -> int:
             continue
         op = msg.get("op")
         try:
-            if op == "move":
+            if op == "move_norm":
+                x, y = _uv_to_px(float(msg.get("u") or 0), float(msg.get("v") or 0))
+                backend.move_to(x, y)
+            elif op == "move":
                 backend.move_to(int(msg["x"]), int(msg["y"]))
             elif op == "down":
                 backend.mouse_down(msg.get("button") or "left")
@@ -96,11 +112,18 @@ def main() -> int:
                 keys = SHORTCUTS.get(msg.get("action"))
                 if keys:
                     backend.key_combo(*keys)
+            elif op == "type_text":
+                text = msg.get("text")
+                if isinstance(text, str) and text:
+                    backend.type_text(text, max_len=2000)
             elif op == "release":
                 backend.release_all()
                 grab_hwnd = None
-            elif op == "win_grab":
-                x, y = int(msg["x"]), int(msg["y"])
+            elif op == "win_grab" or op == "win_grab_norm":
+                if op == "win_grab_norm":
+                    x, y = _uv_to_px(float(msg.get("u") or 0), float(msg.get("v") or 0))
+                else:
+                    x, y = int(msg["x"]), int(msg["y"])
                 backend.move_to(x, y)
                 hit = windows.window_from_point(x, y, ignore_hwnd=int(msg.get("overlay_hwnd") or 0))
                 if hit and hit.title:
@@ -111,9 +134,12 @@ def main() -> int:
                     grab_h = hit.rect.height
                 else:
                     grab_hwnd = None
-            elif op == "win_drag":
+            elif op == "win_drag" or op == "win_drag_norm":
                 if grab_hwnd is not None:
-                    x, y = int(msg["x"]), int(msg["y"])
+                    if op == "win_drag_norm":
+                        x, y = _uv_to_px(float(msg.get("u") or 0), float(msg.get("v") or 0))
+                    else:
+                        x, y = int(msg["x"]), int(msg["y"])
                     backend.move_to(x, y)
                     windows.move_resize(
                         grab_hwnd,

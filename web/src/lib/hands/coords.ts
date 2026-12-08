@@ -18,7 +18,10 @@ export type ScreenRect = {
   height: number;
 };
 
-/** Active tracking region inside camera space (before mirror). */
+/**
+ * Optional inset in view-UV space (after mirror + object-cover).
+ * Full-frame {0,0,1,1} keeps the OS cursor on the index fingertip.
+ */
 export type CalibrationRect = {
   x0: number;
   y0: number;
@@ -34,12 +37,48 @@ export type CoverLayout = {
   offsetY: number;
 };
 
+export type ControlMapOpts = {
+  sensX?: number;
+  sensY?: number;
+  /** Soft edge compression near 0/1 (0 = linear). */
+  edgeCompress?: number;
+  /** Camera frame pixels — required for skeleton-matched cover mapping. */
+  videoW?: number;
+  videoH?: number;
+  /** Target monitor / desktop view pixels (usually screen width/height). */
+  viewW?: number;
+  viewH?: number;
+};
+
+/** Full-frame: cursor UV matches mirrored fingertip on the target display. */
 export const DEFAULT_CALIBRATION: CalibrationRect = {
+  x0: 0,
+  y0: 0,
+  x1: 1,
+  y1: 1,
+};
+
+/** Previous stock crop — over-amplified X so the cursor ran ahead on the right. */
+export const LEGACY_DEFAULT_CALIBRATION: CalibrationRect = {
   x0: 0.12,
   y0: 0.08,
   x1: 0.88,
   y1: 0.92,
 };
+
+function nearly(a: number, b: number, eps = 0.001): boolean {
+  return Math.abs(a - b) <= eps;
+}
+
+/** Detect the old default crop so we can migrate saved settings. */
+export function isLegacyDefaultCalibration(cal: CalibrationRect): boolean {
+  return (
+    nearly(cal.x0, LEGACY_DEFAULT_CALIBRATION.x0) &&
+    nearly(cal.y0, LEGACY_DEFAULT_CALIBRATION.y0) &&
+    nearly(cal.x1, LEGACY_DEFAULT_CALIBRATION.x1) &&
+    nearly(cal.y1, LEGACY_DEFAULT_CALIBRATION.y1)
+  );
+}
 
 export function clamp01(t: number): number {
   return t < 0 ? 0 : t > 1 ? 1 : t;
@@ -103,25 +142,38 @@ export function cameraToPreview(
 
 /**
  * Camera landmark → calibrated control UV [0,1].
- * Mirrors X once. Applies optional independent X/Y sensitivity around center.
+ *
+ * When videoW/H + viewW/H are provided, uses the same mirrored object-cover
+ * mapping as the desktop skeleton so the cursor sits on the index tip.
+ * Optional calibration inset / sensitivity apply in that view space.
  */
 export function cameraToControl(
   nx: number,
   ny: number,
   cal: CalibrationRect = DEFAULT_CALIBRATION,
-  opts?: {
-    sensX?: number;
-    sensY?: number;
-    /** Soft edge compression near 0/1 (0 = linear). */
-    edgeCompress?: number;
-  },
+  opts?: ControlMapOpts,
 ): Pt {
-  const mx = mirrorCameraX(nx);
-  const my = clamp01(ny);
+  const videoW = opts?.videoW ?? 0;
+  const videoH = opts?.videoH ?? 0;
+  const viewW = opts?.viewW ?? 0;
+  const viewH = opts?.viewH ?? 0;
+
+  let u: number;
+  let v: number;
+  if (videoW > 0 && videoH > 0 && viewW > 0 && viewH > 0) {
+    const pt = cameraToPreview(nx, ny, videoW, videoH, viewW, viewH, true);
+    u = pt.x / Math.max(1, viewW - 1);
+    v = pt.y / Math.max(1, viewH - 1);
+  } else {
+    // Fallback when frame size is unknown: mirrored normalized camera space.
+    u = mirrorCameraX(nx);
+    v = clamp01(ny);
+  }
+
   const w = Math.max(1e-6, cal.x1 - cal.x0);
   const h = Math.max(1e-6, cal.y1 - cal.y0);
-  let u = clamp01((mx - cal.x0) / w);
-  let v = clamp01((my - cal.y0) / h);
+  u = clamp01((clamp01(u) - cal.x0) / w);
+  v = clamp01((clamp01(v) - cal.y0) / h);
 
   const sx = opts?.sensX ?? 1;
   const sy = opts?.sensY ?? 1;
@@ -163,15 +215,19 @@ export function controlToDesktop(
   };
 }
 
-/** Full camera → desktop pipeline (separate from preview mapping). */
+/** Full camera → desktop pipeline (cover-matched to fingertip when video size given). */
 export function cameraToDesktop(
   nx: number,
   ny: number,
   screen: ScreenRect,
   cal: CalibrationRect = DEFAULT_CALIBRATION,
-  opts?: Parameters<typeof cameraToControl>[3],
+  opts?: ControlMapOpts,
 ): Pt {
-  const uv = cameraToControl(nx, ny, cal, opts);
+  const uv = cameraToControl(nx, ny, cal, {
+    ...opts,
+    viewW: opts?.viewW ?? screen.width,
+    viewH: opts?.viewH ?? screen.height,
+  });
   return controlToDesktop(uv.x, uv.y, screen);
 }
 

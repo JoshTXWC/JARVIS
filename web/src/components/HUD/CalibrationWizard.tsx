@@ -71,7 +71,7 @@ export default function CalibrationWizard({ open, onClose, onSaved }: Props) {
   );
   const [idx, setIdx] = useState(0);
   const [live, setLive] = useState<LiveTip>({ raw: null, filtered: null, camera: null });
-  const [margins, setMargins] = useState({ x0: 0.12, y0: 0.08, x1: 0.88, y1: 0.92 });
+  const [margins, setMargins] = useState({ x0: 0, y0: 0, x1: 1, y1: 1 });
   const [sensX, setSensX] = useState(1);
   const [sensY, setSensY] = useState(1);
   const [residual, setResidual] = useState<number | null>(null);

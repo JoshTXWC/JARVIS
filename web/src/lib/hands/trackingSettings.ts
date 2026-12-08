@@ -2,7 +2,7 @@
  * Tracking & Precision settings — presets, persistence helpers, defaults.
  */
 import type { CalibrationRect } from "./coords";
-import { DEFAULT_CALIBRATION } from "./coords";
+import { DEFAULT_CALIBRATION, isLegacyDefaultCalibration } from "./coords";
 import type { OneEuroParams } from "./oneEuro";
 import {
   PRESET_BALANCED_EURO,
@@ -36,7 +36,7 @@ export type TrackingQualitySettings = {
   pinchRelease: number;
   pinchApproach: number;
   pinchConfirmMs: number;
-  /** 0 disables the open-palm shortcut menu. */
+  /** 0 disables the dual open-palm actions menu. */
   palmMenuHoldMs: number;
   scrollSpeed: number;
   fistWindowDrag: boolean;
@@ -66,7 +66,7 @@ export const DEFAULT_TRACKING: TrackingQualitySettings = {
   calibration: { ...DEFAULT_CALIBRATION },
   sensX: 1,
   sensY: 1,
-  edgeCompress: 0.25,
+  edgeCompress: 0,
   cursorFilter: { ...PRESET_BALANCED_EURO },
   vizFilter: {
     minCutoff: 2.5,
@@ -75,11 +75,13 @@ export const DEFAULT_TRACKING: TrackingQualitySettings = {
     deadZone: 0.12,
     maxJump: 220,
   },
-  pinchActivate: 0.28,
-  pinchRelease: 0.36,
-  pinchApproach: 0.44,
-  pinchConfirmMs: 65,
-  palmMenuHoldMs: 750,
+  // Tip pinch click — sensitive, fires as soon as the pinch opens again.
+  pinchActivate: 0.24,
+  pinchRelease: 0.32,
+  pinchApproach: 0.4,
+  pinchConfirmMs: 0,
+  /** Both open palms must be held this long to open the actions menu. */
+  palmMenuHoldMs: 3000,
   scrollSpeed: 1,
   fistWindowDrag: true,
   dragArmMs: 400,
@@ -108,10 +110,10 @@ export function applyPreset(
       maxJump: 280,
     };
     next.edgeCompress = 0.15;
-    next.pinchActivate = 0.28;
-    next.pinchRelease = 0.36;
-    next.pinchApproach = 0.44;
-    next.pinchConfirmMs = 45;
+    next.pinchActivate = 0.26;
+    next.pinchRelease = 0.34;
+    next.pinchApproach = 0.42;
+    next.pinchConfirmMs = 0;
     next.dragArmMs = 320;
     next.dragMovePx = 34;
   } else if (preset === "precision") {
@@ -126,17 +128,17 @@ export function applyPreset(
     next.edgeCompress = 0.35;
     next.dragArmMs = 480;
     next.dragMovePx = 22;
-    next.pinchActivate = 0.26;
-    next.pinchRelease = 0.35;
-    next.pinchApproach = 0.42;
-    next.pinchConfirmMs = 90;
+    next.pinchActivate = 0.22;
+    next.pinchRelease = 0.3;
+    next.pinchApproach = 0.38;
+    next.pinchConfirmMs = 0;
   } else {
     next.cursorFilter = { ...PRESET_BALANCED_EURO };
     next.vizFilter = { ...DEFAULT_TRACKING.vizFilter };
     next.edgeCompress = 0.25;
     next.dragArmMs = 400;
     next.dragMovePx = 28;
-    next.pinchActivate = 0.28;
+    next.pinchActivate = DEFAULT_TRACKING.pinchActivate;
     next.pinchRelease = DEFAULT_TRACKING.pinchRelease;
     next.pinchApproach = DEFAULT_TRACKING.pinchApproach;
     next.pinchConfirmMs = DEFAULT_TRACKING.pinchConfirmMs;
@@ -146,19 +148,49 @@ export function applyPreset(
 
 const LS_KEY = "jarvis.hands.tracking.v1";
 
+function migrateCalibration(raw?: Partial<CalibrationRect>): {
+  calibration: CalibrationRect;
+  wasLegacyDefault: boolean;
+} {
+  const merged = { ...DEFAULT_CALIBRATION, ...(raw || {}) };
+  // Stock 0.12–0.88 crop made the pointer race ahead of the fingertip on the right.
+  if (isLegacyDefaultCalibration(merged)) {
+    return { calibration: { ...DEFAULT_CALIBRATION }, wasLegacyDefault: true };
+  }
+  return { calibration: merged, wasLegacyDefault: false };
+}
+
 export function loadTrackingSettings(): TrackingQualitySettings {
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return { ...DEFAULT_TRACKING, calibration: { ...DEFAULT_CALIBRATION } };
     const parsed = JSON.parse(raw) as Partial<TrackingQualitySettings>;
+    const { calibration, wasLegacyDefault } = migrateCalibration(parsed.calibration);
     return {
       ...DEFAULT_TRACKING,
       ...parsed,
-      pinchApproach: parsed.pinchApproach === 0.55
+      pinchApproach: parsed.pinchApproach === 0.55 || parsed.pinchApproach === 0.44
         ? DEFAULT_TRACKING.pinchApproach
         : parsed.pinchApproach ?? DEFAULT_TRACKING.pinchApproach,
-      calibration: { ...DEFAULT_CALIBRATION, ...(parsed.calibration || {}) },
-      cursorFilter: { ...DEFAULT_TRACKING.cursorFilter, ...(parsed.cursorFilter || {}) },
+      pinchActivate: parsed.pinchActivate === 0.28 || parsed.pinchActivate === 0.2
+        ? DEFAULT_TRACKING.pinchActivate
+        : parsed.pinchActivate ?? DEFAULT_TRACKING.pinchActivate,
+      pinchRelease: parsed.pinchRelease === 0.36 || parsed.pinchRelease === 0.3
+        ? DEFAULT_TRACKING.pinchRelease
+        : parsed.pinchRelease ?? DEFAULT_TRACKING.pinchRelease,
+      pinchConfirmMs: parsed.pinchConfirmMs === 65 || parsed.pinchConfirmMs === 100
+        ? DEFAULT_TRACKING.pinchConfirmMs
+        : parsed.pinchConfirmMs ?? DEFAULT_TRACKING.pinchConfirmMs,
+      palmMenuHoldMs: parsed.palmMenuHoldMs === 750
+        ? DEFAULT_TRACKING.palmMenuHoldMs
+        : parsed.palmMenuHoldMs ?? DEFAULT_TRACKING.palmMenuHoldMs,
+      calibration,
+      edgeCompress: wasLegacyDefault && parsed.edgeCompress === 0.25
+        ? 0
+        : parsed.edgeCompress ?? DEFAULT_TRACKING.edgeCompress,
+      cursorFilter: parsed.cursorFilter?.minCutoff === 1.7
+        ? { ...DEFAULT_TRACKING.cursorFilter }
+        : { ...DEFAULT_TRACKING.cursorFilter, ...(parsed.cursorFilter || {}) },
       vizFilter: { ...DEFAULT_TRACKING.vizFilter, ...(parsed.vizFilter || {}) },
     };
   } catch {

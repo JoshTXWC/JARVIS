@@ -1,130 +1,35 @@
 /**
- * SETTINGS — ChatGPT-flat preset buttons.
+ * BareHands Desktop settings — tracking + overlay dictation.
  */
-import { useStore } from "../../lib/store";
-import { apiFetch } from "../../lib/session";
-import { startWakeListening, stopWakeListening } from "../../lib/wakeMic";
-import { resetAllLayouts } from "./Floating";
 import DesktopControlSettings from "./DesktopControlSettings";
 
 export default function Settings() {
-  const health = useStore((s) => s.health);
-  const voiceEnabled = useStore((s) => s.voiceEnabled);
-  const setVoiceEnabled = useStore((s) => s.setVoiceEnabled);
-  const wakeEnabled = useStore((s) => s.wakeEnabled);
-  const micEnabled = useStore((s) => s.micEnabled);
-  const bargeIn = useStore((s) => s.bargeIn);
-  const setBargeIn = useStore((s) => s.setBargeIn);
-  const clearChat = useStore((s) => s.clearChat);
-  const clearMedia = useStore((s) => s.clearMedia);
-  const clearTools = useStore((s) => s.clearTools);
-  const setReader = useStore((s) => s.setReader);
-  const prevSessionAvailable = useStore((s) => s.prevSessionAvailable);
-  const restoreLastSession = useStore((s) => s.restoreLastSession);
-
-  const voicePreset: "off" | "speak" | "wake" | "full" =
-    !voiceEnabled && !(wakeEnabled && micEnabled)
-      ? "off"
-      : voiceEnabled && wakeEnabled && micEnabled
-        ? "full"
-        : wakeEnabled && micEnabled
-          ? "wake"
-          : "speak";
-
-  const setVoicePreset = async (preset: "off" | "speak" | "wake" | "full") => {
-    if (preset === "off") {
-      setVoiceEnabled(false);
-      stopWakeListening();
-      return;
-    }
-    if (preset === "speak") {
-      setVoiceEnabled(true);
-      stopWakeListening();
-      return;
-    }
-    if (preset === "wake") {
-      setVoiceEnabled(false);
-      await startWakeListening();
-      return;
-    }
-    setVoiceEnabled(true);
-    await startWakeListening();
-  };
-
-  const cleanSlate = async () => {
-    if (!confirm("Wipe chat, media, and tool history?")) return;
-    clearChat();
-    clearMedia();
-    clearTools();
-    setReader(null);
-    try {
-      await apiFetch("/api/cleanslate", { method: "POST" });
-    } catch {
-      /* noop */
-    }
-  };
-
   return (
     <div className="space-y-6">
-      <p className="text-[15px] text-[var(--text-secondary)]">
-        {health?.model?.model || "Local"} · {health?.model?.provider || "core"}
+      <p className="text-[13px] leading-relaxed text-jarvis-ice/70">
+        Point with your index finger to move the cursor on any window. The orb listens in the
+        background and wakes when you say Hey JARVIS, then types what you say into the focused field.
       </p>
-
-      <Section title="Voice">
-        <div className="grid grid-cols-2 gap-2">
-          <Preset active={voicePreset === "off"} onClick={() => void setVoicePreset("off")}>Off</Preset>
-          <Preset active={voicePreset === "speak"} onClick={() => void setVoicePreset("speak")}>Speak</Preset>
-          <Preset active={voicePreset === "wake"} onClick={() => void setVoicePreset("wake")}>Wake</Preset>
-          <Preset active={voicePreset === "full"} onClick={() => void setVoicePreset("full")}>Full</Preset>
-        </div>
-        <div className="mt-2">
-          <Preset active={bargeIn} onClick={() => setBargeIn(!bargeIn)}>
-            Barge-in {bargeIn ? "On" : "Off"}
-          </Preset>
-        </div>
-      </Section>
 
       <Section title="BareHands">
         <DesktopControlSettings />
       </Section>
 
-      <Section title="System">
-        <div className="grid grid-cols-2 gap-2">
-          {prevSessionAvailable && (
-            <Preset onClick={() => restoreLastSession()}>Restore session</Preset>
-          )}
-          <Preset
-            onClick={() => {
-              if (confirm("Reset panel positions?")) resetAllLayouts();
-            }}
-          >
-            Reset layouts
-          </Preset>
-          <Preset
-            onClick={() => {
-              if (confirm("Wipe chat?")) clearChat();
-            }}
-          >
-            Clear chat
-          </Preset>
-          <Preset
-            onClick={() => {
-              if (confirm("Wipe media?")) clearMedia();
-            }}
-          >
-            Clear media
-          </Preset>
-          <Preset
-            onClick={() => {
-              if (confirm("Wipe tools?")) clearTools();
-            }}
-          >
-            Clear tools
-          </Preset>
-          <Preset danger onClick={cleanSlate}>
-            Clean slate
-          </Preset>
-        </div>
+      <Section title="Voice">
+        <p className="text-xs leading-relaxed text-jarvis-ice/70">
+          The orb is always listening. It stays still until you say Hey JARVIS, then it animates
+          and types the rest of the sentence into whatever text field is focused. It goes quiet
+          again after a short pause.
+        </p>
+      </Section>
+
+      <Section title="Shortcuts">
+        <ul className="space-y-1.5 text-xs text-jarvis-ice/70">
+          <li><kbd className="text-jarvis-ice/90">Ctrl+Shift+Space</kbd> — show / hide settings</li>
+          <li><kbd className="text-jarvis-ice/90">Ctrl+Shift+Alt+M</kbd> — toggle BareHands desktop</li>
+          <li><kbd className="text-jarvis-ice/90">Ctrl+Shift+Alt+P</kbd> — pause / resume</li>
+          <li><kbd className="text-jarvis-ice/90">Ctrl+Shift+Alt+Esc</kbd> — emergency stop</li>
+        </ul>
       </Section>
     </div>
   );
@@ -133,36 +38,8 @@ export default function Settings() {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="space-y-3">
-      <h3 className="text-sm font-medium text-[var(--text-primary)]">{title}</h3>
+      <h3 className="text-sm font-medium text-jarvis-ice">{title}</h3>
       {children}
     </section>
-  );
-}
-
-function Preset({
-  children,
-  active,
-  onClick,
-  danger,
-}: {
-  children: React.ReactNode;
-  active?: boolean;
-  onClick: () => void;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "w-full rounded-lg border px-3 py-2.5 text-[15px] font-medium transition-colors",
-        active
-          ? "border-primary bg-primary text-primary-foreground"
-          : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground",
-        danger ? "!border-destructive/50 !text-destructive hover:!bg-destructive/10" : "",
-      ].join(" ")}
-    >
-      {children}
-    </button>
   );
 }

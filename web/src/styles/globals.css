@@ -2,6 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Transparent Electron float orb window */
+html.jarvis-float-surface,
+body.jarvis-float-surface {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 /* ─────────────────────────────────────────────────────────────────────────
    J.A.R.V.I.S. — Twitter / shadcn dark theme (Tailwind 3)
    Near-black canvas · Twitter blue primary · flat ChatGPT chrome

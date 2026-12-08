@@ -356,7 +356,6 @@ export const VoicePoweredOrb: FC<VoicePoweredOrbProps> = ({
 
         const dt = (t - lastTime) * 0.001;
         lastTime = t;
-        program.uniforms.iTime.value = t * 0.001;
         program.uniforms.hue.value = hue;
 
         if (enableVoiceControl && isMicrophoneInitialized) {
@@ -368,16 +367,15 @@ export const VoicePoweredOrb: FC<VoicePoweredOrbProps> = ({
             currentRot += dt * voiceRotationSpeed;
           }
 
+          program.uniforms.iTime.value = t * 0.001;
           program.uniforms.hover.value = Math.min(voiceLevel * 2.0, 1.0);
           program.uniforms.hoverIntensity.value = Math.min(
             voiceLevel * maxHoverIntensity * 0.8,
             maxHoverIntensity,
           );
         } else {
-          // Soft idle spin so the orb still feels alive without mic
-          currentRot += dt * baseRotationSpeed * 0.35;
-          program.uniforms.hover.value = 0.08;
-          program.uniforms.hoverIntensity.value = 0.15;
+          program.uniforms.hover.value = 0;
+          program.uniforms.hoverIntensity.value = 0;
           onVoiceDetected?.(false);
         }
 

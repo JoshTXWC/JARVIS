@@ -18,12 +18,12 @@ export type OneEuroParams = {
 };
 
 export const DEFAULT_CURSOR_EURO: OneEuroParams = {
-  // Snappier tip follow so the cursor stays glued to landmark 8 while pointing.
-  minCutoff: 1.7,
-  beta: 0.05,
-  dCutoff: 1.1,
-  deadZone: 0.18,
-  maxJump: 200,
+  // Stay on the index tip — little smoothing, no dead zone, no jump reject.
+  minCutoff: 8,
+  beta: 1.2,
+  dCutoff: 1.5,
+  deadZone: 0,
+  maxJump: 100000,
 };
 
 export const DEFAULT_VIZ_EURO: OneEuroParams = {

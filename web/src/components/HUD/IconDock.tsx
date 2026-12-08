@@ -1,5 +1,5 @@
 /**
- * Tool sidebar — Chat, Models, Health, Settings. Click to undock; drop tiles here to store.
+ * Legacy tool dock — unused by the BareHands desktop shell.
  */
 import type { ReactNode } from "react";
 import { useStore } from "../../lib/store";
@@ -8,23 +8,6 @@ import JarvisLogo from "../Brand/JarvisLogo";
 import { cn } from "@/lib/utils";
 
 const ICONS: Record<DockableId, ReactNode> = {
-  chat: (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <path d="M5 6h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H10l-4 3v-3H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" strokeLinejoin="round" />
-    </svg>
-  ),
-  models: (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z" strokeLinejoin="round" />
-      <path d="M4 7.5 12 12l8-4.5M12 12v9" strokeLinejoin="round" />
-    </svg>
-  ),
-  health: (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 8v4l2.5 1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
   settings: (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75">
       <circle cx="12" cy="12" r="3" />
@@ -43,44 +26,33 @@ export default function IconDock() {
     <aside
       id="jarvis-icon-dock"
       className={cn(
-        "pointer-events-auto fixed left-0 top-0 bottom-0 z-[40] w-[68px] flex flex-col items-center py-3 gap-1 border-r border-border bg-card transition-colors duration-150 overflow-hidden",
-        dockHot && "bg-muted border-primary",
+        "pointer-events-auto fixed left-0 top-0 bottom-0 z-[40] flex w-[68px] flex-col items-center gap-1 overflow-hidden border-r border-border bg-card py-3 transition-colors duration-150",
+        dockHot && "border-primary bg-muted",
       )}
       style={{ pointerEvents: dockHot ? "none" : "auto" }}
-      title={dockHot ? "Release to store" : "Open panel · drop here to dock"}
     >
-      <div className="mb-2 w-10 h-10 grid place-items-center rounded-full overflow-hidden">
+      <div className="mb-2 grid h-10 w-10 place-items-center overflow-hidden rounded-full">
         <JarvisLogo size={40} />
       </div>
-
-      <nav className="flex flex-col items-center gap-1 w-full px-2 overflow-hidden">
-        {visible.length === 0 ? (
-          <span className="text-[11px] text-muted-foreground px-1 text-center leading-tight mt-2">
-            Drop
-          </span>
-        ) : (
-          visible.map((id) => {
-            const meta = DOCK_META[id];
-            return (
-              <button
-                key={id}
-                type="button"
-                title={meta.title}
-                onClick={() => {
-                  if (useStore.getState().dockHot) return;
-                  if (Date.now() < useStore.getState().dockDropLockUntil) return;
-                  undockPanel(id);
-                }}
-                className="group relative w-10 h-10 rounded-lg grid place-items-center text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-              >
-                {ICONS[id]}
-                <span className="absolute left-full ml-2 px-2 py-1 rounded-lg text-xs text-foreground bg-card border border-border opacity-0 group-hover:opacity-100 pointer-events-none whitespace-nowrap z-50 shadow-md">
-                  {meta.title}
-                </span>
-              </button>
-            );
-          })
-        )}
+      <nav className="flex w-full flex-col items-center gap-1 overflow-hidden px-2">
+        {visible.map((id) => {
+          const meta = DOCK_META[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              title={meta.title}
+              onClick={() => {
+                if (useStore.getState().dockHot) return;
+                if (Date.now() < useStore.getState().dockDropLockUntil) return;
+                undockPanel(id);
+              }}
+              className="group relative grid h-10 w-10 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              {ICONS[id]}
+            </button>
+          );
+        })}
       </nav>
     </aside>
   );

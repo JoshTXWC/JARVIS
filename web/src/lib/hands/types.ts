@@ -91,7 +91,7 @@ export const DEFAULT_DESKTOP_CONTROL: DesktopControlSettings = {
   emergency_stop_accel: "Control+Shift+Alt+Escape",
   mode_cycle_accel: "Control+Shift+Alt+M",
   pause_accel: "Control+Shift+Alt+P",
-  calibration: { x0: 0.15, y0: 0.1, x1: 0.85, y1: 0.9 },
+  calibration: { x0: 0, y0: 0, x1: 1, y1: 1 },
   jarvis_action_map: {},
   camera_device_id: "",
 };

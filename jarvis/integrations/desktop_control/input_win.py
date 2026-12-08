@@ -24,6 +24,7 @@ MOUSEEVENTF_ABSOLUTE = 0x8000
 MOUSEEVENTF_VIRTUALDESK = 0x4000
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
 WHEEL_DELTA = 120
 
 SM_XVIRTUALSCREEN = 76
@@ -82,6 +83,8 @@ VK = {
     "win": 0x5B,
     "lwin": 0x5B,
     "tab": 0x09,
+    "enter": 0x0D,
+    "return": 0x0D,
     "esc": 0x1B,
     "escape": 0x1B,
     "page_up": 0x21,
@@ -89,6 +92,7 @@ VK = {
     "left": 0x25,
     "up": 0x26,
     "right": 0x27,
+    "space": 0x20,
 }
 
 
@@ -184,6 +188,47 @@ class Win32Input:
         if 0 < sent < len(downs) + len(ups):
             # Release modifiers if Windows accepted only part of the chord.
             self._send(*ups)
+
+    def _unicode_code_units(self, ch: str) -> list[int]:
+        code = ord(ch)
+        if code <= 0xFFFF:
+            return [code]
+        code -= 0x10000
+        return [0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)]
+
+    def type_text(self, text: str, *, max_len: int = 2000) -> None:
+        """Type Unicode into the focused OS control via SendInput KEYEVENTF_UNICODE."""
+        if not text:
+            return
+        payload = text[:max_len]
+        batch: list[INPUT] = []
+
+        def flush() -> None:
+            nonlocal batch
+            if batch:
+                self._send(*batch)
+                batch = []
+
+        for ch in payload:
+            if ch == "\r":
+                continue
+            if ch == "\n":
+                flush()
+                self.key_combo("enter")
+                continue
+            if ch == "\t":
+                flush()
+                self.key_combo("tab")
+                continue
+            for unit in self._unicode_code_units(ch):
+                down = INPUT(type=INPUT_KEYBOARD)
+                down.union.ki = KEYBDINPUT(0, unit, KEYEVENTF_UNICODE, 0, 0)
+                up = INPUT(type=INPUT_KEYBOARD)
+                up.union.ki = KEYBDINPUT(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, 0)
+                batch.extend((down, up))
+                if len(batch) >= 64:
+                    flush()
+        flush()
 
     def release_all(self) -> None:
         for b in list(self._down):
