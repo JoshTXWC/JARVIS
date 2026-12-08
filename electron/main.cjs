@@ -658,12 +658,7 @@ function overlayHtmlCandidates() {
   ];
 }
 
-/**
- * Transparent Electron windows set WS_EX_NOREDIRECTIONBITMAP on Windows, so
- * Desktop Duplication / Win+G / many OBS modes never see them. Use an opaque
- * black HWND + color-key (#000000) instead: landmarks stay visible and capturable,
- * black clears punch through to the desktop.
- */
+/** Keep the overlay out of content-protection / affinity traps. */
 function ensureOverlayCapturable(win) {
   if (!win || win.isDestroyed()) return;
   try { win.setContentProtection(false); } catch { /* noop */ }
@@ -672,7 +667,6 @@ function ensureOverlayCapturable(win) {
     const buf = win.getNativeWindowHandle();
     if (!buf || !buf.length) return;
     const hwnd = buf.length >= 8 ? buf.readBigUInt64LE(0).toString() : String(buf.readUInt32LE(0));
-    // Write a tiny script so here-strings / newlines stay intact.
     const scriptPath = path.join(require("os").tmpdir(), "jarvis-overlay-capture.ps1");
     const ps = [
       "Add-Type -TypeDefinition @'",
@@ -680,17 +674,10 @@ function ensureOverlayCapturable(win) {
       "using System.Runtime.InteropServices;",
       "public class JarvisOverlayWin {",
       "  [DllImport(\"user32.dll\")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint a);",
-      "  [DllImport(\"user32.dll\")] public static extern int GetWindowLong(IntPtr h, int n);",
-      "  [DllImport(\"user32.dll\")] public static extern int SetWindowLong(IntPtr h, int n, int v);",
-      "  [DllImport(\"user32.dll\")] public static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);",
       "}",
       "'@",
       `$h = [IntPtr]${hwnd}`,
       "[void][JarvisOverlayWin]::SetWindowDisplayAffinity($h, 0)",
-      "$ex = [JarvisOverlayWin]::GetWindowLong($h, -20)",
-      "$ex = $ex -bor 0x00080000 -bor 0x00000020 -bor 0x00000080 -bor 0x08000000",
-      "[void][JarvisOverlayWin]::SetWindowLong($h, -20, $ex)",
-      "[void][JarvisOverlayWin]::SetLayeredWindowAttributes($h, 0, 0, 1)",
     ].join("\n");
     fs.writeFileSync(scriptPath, ps, "utf8");
     spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
@@ -729,16 +716,15 @@ function ensureWindowCapturable(win) {
 function createOverlayWindow() {
   if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
   const bounds = virtualDisplayBounds();
-  // Opaque HWND (not Electron transparent) so Windows includes it in screen capture.
-  // Pure black is color-keyed out after show — only landmark pixels remain.
+  // True transparent overlay — hands viz only, no black fullscreen veil.
   overlayWindow = new BrowserWindow({
     x: bounds.x,
     y: bounds.y,
     width: Math.max(100, bounds.width),
     height: Math.max(100, bounds.height),
     frame: false,
-    transparent: false,
-    backgroundColor: "#000000",
+    transparent: true,
+    backgroundColor: "#00000000",
     resizable: false,
     movable: false,
     maximizable: false,
@@ -782,10 +768,8 @@ function createOverlayWindow() {
     try { overlayWindow.setBounds(virtualDisplayBounds()); } catch { /* noop */ }
     applyTopmost();
     overlayWindow.showInactive();
-    // Color-key after the HWND exists and is visible.
     setTimeout(() => ensureOverlayCapturable(overlayWindow), 50);
-    setTimeout(() => ensureOverlayCapturable(overlayWindow), 400);
-    console.log("[electron] desktop hands overlay ready (capture-friendly)", overlayWindow.getBounds());
+    console.log("[electron] desktop hands overlay ready", overlayWindow.getBounds());
   });
 
   overlayWindow.webContents.on("did-finish-load", sendOverlayMeta);

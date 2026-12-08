@@ -185,12 +185,10 @@
   }
 
   function draw() {
-    // Fill pure black each frame — Windows color-keys #000000 so only landmarks remain,
-    // and the opaque HWND stays visible to Desktop Duplication / screen recorders.
+    // Transparent clear — overlay window itself is transparent Electron glass.
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     if (state.paused || !state.tracking || (state.viz === "hidden" && !state.menu)) return;
     ctx.globalAlpha = state.opacity;
 
