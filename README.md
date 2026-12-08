@@ -47,9 +47,6 @@ That starts the local backend and opens the JARVIS desktop shell (settings windo
 | Name | GitHub |
 | --- | --- |
 | Joshua Woodmansee | [JoshTXWC](https://github.com/JoshTXWC) |
-| Dix01 | [Dix01](https://github.com/Dix01) |
-| baikai | [baikai](https://github.com/baikai) |
-| meaqua9420 | [meaqua9420](https://github.com/meaqua9420) |
 
 Repository: [https://github.com/JoshTXWC/JARVIS](https://github.com/JoshTXWC/JARVIS)
 
